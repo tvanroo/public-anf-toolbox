@@ -431,6 +431,19 @@
     {
       "type": "Microsoft.Automation/automationAccounts/variables",
       "apiVersion": "2023-11-01",
+      "name": "[concat(variables('automationAccountName'), '/ANF_AzureEnvironment')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Automation/automationAccounts', variables('automationAccountName'))]"
+      ],
+      "properties": {
+        "isEncrypted": false,
+        "description": "Azure cloud environment for managed identity authentication.",
+        "value": "[concat('\"', environment().name, '\"')]"
+      }
+    },
+    {
+      "type": "Microsoft.Automation/automationAccounts/variables",
+      "apiVersion": "2023-11-01",
       "name": "[concat(variables('automationAccountName'), '/ANF_TenantId')]",
       "dependsOn": [
         "[resourceId('Microsoft.Automation/automationAccounts', variables('automationAccountName'))]"
@@ -633,7 +646,8 @@
         "[resourceId('Microsoft.Automation/automationAccounts/variables', variables('automationAccountName'), 'ANF_ThroughputLimitMetricAllowance')]",
         "[resourceId('Microsoft.Automation/automationAccounts/variables', variables('automationAccountName'), 'ANF_ExcludeTagKey')]",
         "[resourceId('Microsoft.Automation/automationAccounts/variables', variables('automationAccountName'), 'ANF_ExcludeTagValue')]",
-        "[resourceId(variables('targetAnfSubscriptionId'), variables('targetAnfResourceGroupName'), 'Microsoft.Resources/deployments', variables('rbacDeploymentName'))]"
+        "[resourceId(variables('targetAnfSubscriptionId'), variables('targetAnfResourceGroupName'), 'Microsoft.Resources/deployments', variables('rbacDeploymentName'))]",
+        "[resourceId('Microsoft.Automation/automationAccounts/variables', variables('automationAccountName'), 'ANF_AzureEnvironment')]"
       ],
       "properties": {
         "schedule": {

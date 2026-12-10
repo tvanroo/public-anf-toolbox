@@ -78,3 +78,81 @@ Assert-Equal $growth.Budget 550 'FSL must honor the configured MiB/s ceiling.'
 Assert-Equal $growth.SizeBytes 4TB 'FSL resize must preserve storage capacity.'
 
 Write-Output 'Unified QoS deployment and allocator checks passed.'
+
+# Execute the runbook entry point with the Azure transport mocked. Keep parsing,
+# policy dispatch, telemetry, shadow evaluation and Test Mode in the real path.
+$fixture = [pscustomobject]@{
+    Pool = '/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg/providers/Microsoft.NetApp/netAppAccounts/anf/capacityPools/pool'
+    Writes = [System.Collections.Generic.List[string]]::new()
+}
+function Import-Module {}
+function Get-Module { @{ Version = 'test' } }
+function Disable-AzContextAutosave {}
+function Get-AzContext { @{ Account = @{ Id = 'test' }; Tenant = @{ Id = 'test' } } }
+function Set-AzContext {}
+$transport = @'
+function Invoke-AnfArmJson {
+    param($Method, $ResourceId, $ApiVersion, $QueryString, $BodyJson)
+    if ($Method -ne 'GET') {
+        $fixture.Writes.Add("$Method $ResourceId")
+        throw 'The preview attempted an Azure write.'
+    }
+    if ($ResourceId -match 'insights/metrics$') {
+        $range = [uri]::UnescapeDataString(($QueryString -split '&' | Where-Object { $_ -like 'timespan=*' }).Substring(9)) -split '/'
+        $start = ([datetimeoffset]$range[0]).UtcDateTime
+        $end = ([datetimeoffset]$range[1]).UtcDateTime
+        $high = $ResourceId -like '*/volumes/active/*'
+        $reading = if ($QueryString -like '*metricnames=TotalThroughput*') {
+            if ($high) { 20MB } else { 1MB }
+        } elseif ($high) { 1 } else { 0 }
+        $minutes = if ($QueryString -like '*interval=PT1H*') { 60 } else { 5 }
+        $data = @(for ($time = $start; $time -lt $end; $time = $time.AddMinutes($minutes)) {
+            @{ timeStamp = $time.ToString('o'); average = $reading }
+        })
+        return @{ value = @(@{ timeseries = @(@{ data = $data }) }) }
+    }
+    if ($ResourceId -eq "$($fixture.Pool)/volumes") {
+        return @{ value = @(
+            @{ id = "$($fixture.Pool)/volumes/active"; name = 'active'; properties = @{ usageThreshold = 1TB; throughputMibps = 22; provisioningState = 'Succeeded' } }
+            @{ id = "$($fixture.Pool)/volumes/idle"; name = 'idle'; properties = @{ usageThreshold = 3TB; throughputMibps = 234; provisioningState = 'Succeeded' } }
+        ) }
+    }
+    if ($ResourceId -eq $fixture.Pool) {
+        return @{ id = $ResourceId; name = 'pool'; properties = @{ size = 4TB; serviceLevel = 'Premium'; qosType = 'Manual'; provisioningState = 'Succeeded' } }
+    }
+    return @{ id = $ResourceId }
+}
+'@
+$transportDefinition = $ast.EndBlock.Statements | Where-Object { $_.Name -eq 'Invoke-AnfArmJson' }
+$source = Get-Content $runbook -Raw
+$mockRunbook = $source.Remove($transportDefinition.Extent.StartOffset, $transportDefinition.Extent.EndOffset - $transportDefinition.Extent.StartOffset).Insert($transportDefinition.Extent.StartOffset, $transport)
+$settings = @{
+    AUTOMATION_ASSET_ACCOUNTID = ''
+    ANF_CapacityPoolResourceId = $fixture.Pool
+    ANF_QosMode = 'MimicAuto'
+    ANF_TestMode = 'Yes'
+    ANF_EnablePoolScaling = 'Yes'
+    ANF_PoolGrowthCeilings = '{}'
+}
+$previousSettings = @{}
+try {
+    foreach ($entry in $settings.GetEnumerator()) {
+        $previousSettings[$entry.Key] = [Environment]::GetEnvironmentVariable($entry.Key)
+        [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value)
+    }
+    $preview = & ([scriptblock]::Create($mockRunbook)) 6>&1 | Out-String
+    Assert-Equal $fixture.Writes.Count 0 'Test Mode must make no writes.'
+    foreach ($alternate in 'SelfLeveling', 'Performance', 'VolumeEquity') {
+        if ($preview -notmatch "Shadow mode \(read only\): $alternate") {
+            throw "The runbook did not shadow-test $alternate.`n$preview"
+        }
+    }
+    if ($preview -notmatch 'Consider manually choosing Performance' -or $preview -match 'Pool resize planned') {
+        throw "Expected a shadow recommendation instead of pool growth.`n$preview"
+    }
+} finally {
+    foreach ($entry in $previousSettings.GetEnumerator()) {
+        [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value)
+    }
+}
+Write-Output 'Mocked entry-point preview and shadow checks passed.'

@@ -262,6 +262,7 @@ function Test-AnfTagMatch {
 }
 
 $tenantId = Get-AnfSetting -Name "ANF_TenantId" -Default "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+$azureEnvironment = [string](Get-AnfSetting -Name 'ANF_AzureEnvironment')
 $capacityPoolResourceIdSetting = Get-AnfSetting -Name "ANF_CapacityPoolResourceId"
 $anfTargets = @()
 if ($capacityPoolResourceIdSetting) {
@@ -614,6 +615,24 @@ function Update-AnfVolumeThroughput {
     } | ConvertTo-Json -Depth 3
 
     $null = Invoke-AnfArmJson -Method "PATCH" -ResourceId $VolumeResourceId -ApiVersion $anfApiVersion -BodyJson $body
+}
+
+function Wait-AnfVolumeThroughput {
+    param([string]$VolumeResourceId, [int]$TargetThroughputMibps)
+
+    $deadline = [datetime]::UtcNow.AddSeconds($poolUpdateWaitMaxSeconds)
+    do {
+        $volume = Invoke-AnfArmJson -Method 'GET' -ResourceId $VolumeResourceId -ApiVersion $anfApiVersion
+        $state = $volume.properties.provisioningState
+        $actual = Resolve-AnfThroughputMibpsFromProperties -Properties $volume.properties
+        if ($state -eq 'Succeeded' -and $actual -eq $TargetThroughputMibps) {
+            return
+        }
+        if ($state -in @('Failed', 'Canceled') -or [datetime]::UtcNow -ge $deadline) {
+            throw "Azure did not confirm $TargetThroughputMibps MiB/s for '$VolumeResourceId'. State: $state. Actual: $actual."
+        }
+        Start-Sleep -Seconds $poolUpdateWaitSleepSeconds
+    } while ($true)
 }
 
 function Update-AnfFslPoolThroughput {
@@ -1138,6 +1157,26 @@ function Write-AnfShadowPlans {
     }
 }
 
+function Get-AnfClassicGrowthCeiling {
+    param([object]$Pool, [string]$SubscriptionId)
+
+    $published = 2048
+    $location = [string]$Pool.Raw.location
+    if ($location -match '^[a-z0-9]+$') {
+        try {
+            $usage = Invoke-AnfArmJson -Method 'GET' -ResourceId "/subscriptions/$SubscriptionId/providers/Microsoft.NetApp/locations/$location/usages" -ApiVersion '2026-05-01'
+            $capacity = $usage.value | Where-Object { $_.name.value -eq 'totalTibsPerSubscription' } | Select-Object -First 1
+            if ($capacity.properties.limit -gt 0 -and $null -ne $capacity.properties.currentValue) {
+                $remaining = [math]::Max(0, $capacity.properties.limit - $capacity.properties.currentValue)
+                return [int][math]::Min($published, $Pool.Size / $bytesPerTiB + $remaining)
+            }
+        } catch {
+            Write-Verbose 'Regional quota could not be read with this context. Azure still enforces it on resize.'
+        }
+    }
+    return $published
+}
+
 function Get-AnfResizeCandidate {
     param(
         [object]$Pool,
@@ -1146,12 +1185,13 @@ function Get-AnfResizeCandidate {
         [int]$Budget,
         [int]$Reserved,
         [string[]]$GrowFor,
-        [object]$ShrinkTelemetry
+        [object]$ShrinkTelemetry,
+        [int]$ClassicCeilingTiB = 2048
     )
 
     $flexible = Test-AnfFlexibleServiceLevel -ServiceLevel $Pool.ServiceLevel
     $sizeTiB = [int]($Pool.Size / $bytesPerTiB)
-    $ceiling = 2048
+    $ceiling = $ClassicCeilingTiB
     $step = 1
     $current = $sizeTiB
     $rate = 1
@@ -1246,48 +1286,27 @@ function Update-AnfPoolBudget {
 
 Write-Output "Authenticating to Azure..."
 try {
-    try {
-        $null = Disable-AzContextAutosave -Scope Process -ErrorAction Stop
-        Write-Output "Disabled Az context autosave for this run"
-    } catch {
-        Write-Warning "Unable to disable Az context autosave: $($_.Exception.Message)"
+    $null = Disable-AzContextAutosave -Scope Process -ErrorAction Stop
+    $signIn = @{ ErrorAction = 'Stop' }
+    if ($azureEnvironment) {
+        $signIn.Environment = $azureEnvironment
     }
-
     if ($runningInAutomation) {
-        Write-Output "Connecting using Managed Identity..."
-        $null = Connect-AzAccount -Identity -ErrorAction Stop
-        Write-Output "Successfully authenticated using Managed Identity"
+        $null = Connect-AzAccount @signIn -Identity
     } else {
-        try {
-            $currentContext = Get-AzContext -ErrorAction Stop
-            if ($currentContext -and $currentContext.Account -and $currentContext.Account.Id) {
-                Write-Output "Already authenticated to Azure as: $($currentContext.Account.Id)"
-                if ($tenantId -and $tenantId -ne "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" -and $currentContext.Tenant.Id -ne $tenantId) {
-                    Write-Output "Switching to specified tenant: $tenantId"
-                    $null = Connect-AzAccount -UseDeviceAuthentication -TenantId $tenantId -ErrorAction Stop
-                }
-            } else {
-                if ($tenantId -and $tenantId -ne "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx") {
-                    $null = Connect-AzAccount -UseDeviceAuthentication -TenantId $tenantId -ErrorAction Stop
-                } else {
-                    $null = Connect-AzAccount -UseDeviceAuthentication -ErrorAction Stop
-                }
+        $currentContext = Get-AzContext -ErrorAction SilentlyContinue
+        $targetTenant = $tenantId -and $tenantId -ne 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'
+        if (-not $currentContext.Account.Id -or
+            ($targetTenant -and $currentContext.Tenant.Id -ne $tenantId) -or
+            ($azureEnvironment -and $currentContext.Environment.Name -ne $azureEnvironment)) {
+            if ($targetTenant) {
+                $signIn.TenantId = $tenantId
             }
-        } catch {
-            Write-Output "No valid existing Azure context found; starting device authentication."
-            if ($tenantId -and $tenantId -ne "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx") {
-                $null = Connect-AzAccount -UseDeviceAuthentication -TenantId $tenantId -ErrorAction Stop
-            } else {
-                $null = Connect-AzAccount -UseDeviceAuthentication -ErrorAction Stop
-            }
+            $null = Connect-AzAccount @signIn -UseDeviceAuthentication
         }
     }
-
-    $context = Get-AzContext
-    Write-Output "Azure Context: $($context.Account.Id) in subscription $($context.Subscription.Name)"
 } catch {
-    Write-Error "Failed to authenticate to Azure: $_"
-    throw "Authentication failed"
+    throw "Azure authentication failed: $($_.Exception.Message)"
 }
 
 $failedCapacityPools = @()
@@ -1374,10 +1393,14 @@ try {
     $plan = @(Get-AnfModePlan -Mode $mode -Volumes $inputs -Budget ($poolBudget - $reserved))
     $resize = $null
     $sizeTiB = [int]($anfPool.Size / $bytesPerTiB)
+    $classicCeiling = 2048
     if ($isFlexibleServiceLevel) {
         Write-Output "Azure growth ceiling for this FSL pool: $($sizeTiB * 640) MiB/s."
     } else {
-        Write-Output 'Published Azure growth ceiling: 2048 TiB per classic pool. Regional quota may impose a lower limit.'
+        if (Test-AnfYes $scalePools) {
+            $classicCeiling = Get-AnfClassicGrowthCeiling -Pool $anfPool -SubscriptionId $subscriptionId
+        }
+        Write-Output "Azure growth ceiling hint for this classic pool: $classicCeiling TiB. Azure enforces regional quota on resize."
     }
     if ((Test-AnfYes $scalePools) -and -not $needsManualConversion -and $telemetry.Complete) {
         $growFor = @($busyWhileLimited | ForEach-Object VolumeId)
@@ -1402,7 +1425,7 @@ try {
                 }
             }
         }
-        $resize = Get-AnfResizeCandidate -Pool $anfPool -AllVolumes $volumes -Inputs $inputs -Budget $poolBudget -Reserved $reserved -GrowFor $growFor -ShrinkTelemetry $shrinkTelemetry
+        $resize = Get-AnfResizeCandidate -Pool $anfPool -AllVolumes $volumes -Inputs $inputs -Budget $poolBudget -Reserved $reserved -GrowFor $growFor -ShrinkTelemetry $shrinkTelemetry -ClassicCeilingTiB $classicCeiling
         if ($resize) {
             Write-Output "Pool resize planned: $poolBudget -> $($resize.Budget) MiB/s."
             $plan = $resize.VolumePlan
@@ -1443,6 +1466,7 @@ try {
 
     foreach ($row in $plan | Where-Object { $_.NewThroughputMibps -ne $_.CurrentThroughputMibps } | Sort-Object NetChangeInThroughputMibps, ShortName) {
         Update-AnfVolumeThroughput -VolumeResourceId $row.VolumeId -TargetThroughputMibps $row.NewThroughputMibps
+        Wait-AnfVolumeThroughput -VolumeResourceId $row.VolumeId -TargetThroughputMibps $row.NewThroughputMibps
     }
 
     if ($resize -and $resize.Budget -lt $poolBudget) {
@@ -1455,6 +1479,17 @@ try {
             -not $actual.ContainsKey($_.VolumeId) -or $actual[$_.VolumeId].ThroughputMibps -ne $_.NewThroughputMibps -or
                 $actual[$_.VolumeId].Raw.properties.provisioningState -ne 'Succeeded'
         })
+        $volumeSetChanged = @($volumes | Where-Object { -not $actual.ContainsKey($_.Id) }).Count -gt 0
+        $capacityInUse = ($confirmed | Measure-Object -Property UsageThreshold -Sum).Sum
+        $classicStorageUnsafe = -not $isFlexibleServiceLevel -and (
+            $capacityInUse -gt $resize.SizeBytes -or
+            @($confirmed | Where-Object { $_.UsageThreshold -le 0 -or
+                ($resize.SizeBytes -lt 4 * $bytesPerTiB -and $_.Raw.properties.networkFeatures -ne 'Standard') }).Count -gt 0
+        )
+        if ($volumeSetChanged -or $classicStorageUnsafe) {
+            Write-Warning 'Pool shrink deferred because the volume inventory or storage requirements changed.'
+            continue
+        }
         if ($unconfirmed.Count -gt 0 -or $confirmed.Count -ne $volumes.Count -or
             ($confirmed | Measure-Object -Property ThroughputMibps -Sum).Sum -gt $resize.Budget) {
             Write-Warning 'Pool shrink deferred until Azure confirms the volume allocations.'
