@@ -4,7 +4,7 @@
   "parameters": {
     "automationAccountName": {
       "type": "string",
-      "defaultValue": "[concat('ANF-QoS-Mimic-Auto-', take(uniqueString(resourceGroup().id, deployment().name), 6))]",
+      "defaultValue": "",
       "metadata": {
         "description": "Automation Account name. Change this if the name already exists in the deployment resource group, or clear it to generate a unique name."
       }
@@ -12,7 +12,7 @@
     "capacityPoolResourceId": {
       "type": "string",
       "metadata": {
-        "description": "Full Resource ID of the initial Azure NetApp Files capacity pool. After deployment, edit the ANF_CapacityPoolResourceId Automation variable to add more pool IDs if needed."
+        "description": "Full Resource ID of the initial Azure NetApp Files capacity pool. After deployment, edit ANF_CapacityPoolResourceId to add more pool IDs if needed."
       }
     },
     "testMode": {
@@ -23,15 +23,7 @@
         "No"
       ],
       "metadata": {
-        "description": "Yes = preview only. No = apply live QoS conversion and volume throughput changes."
-      }
-    },
-    "minimumThroughputPerVolume": {
-      "type": "int",
-      "defaultValue": 1,
-      "minValue": 1,
-      "metadata": {
-        "description": "Minimum throughput floor in MiB/s assigned to every managed volume."
+        "description": "Yes = preview only. No = apply live QoS and throughput changes."
       }
     },
     "convertToManualMode": {
@@ -42,7 +34,61 @@
         "No"
       ],
       "metadata": {
-        "description": "Yes = convert classic Auto QoS pools to Manual QoS before applying explicit volume throughput. In test mode this is only reported."
+        "description": "Yes allows classic Standard/Premium/Ultra Auto QoS pools to be converted to Manual QoS."
+      }
+    },
+    "minimumThroughputPerVolume": {
+      "type": "int",
+      "defaultValue": 1,
+      "minValue": 1,
+      "metadata": {
+        "description": "Per-volume throughput floor in MiB/s."
+      }
+    },
+    "throughputLookBackHours": {
+      "type": "int",
+      "defaultValue": 0,
+      "minValue": 0,
+      "metadata": {
+        "description": "Historical weighting window. Use 0 to pick the default for the active mode."
+      }
+    },
+    "decreaseRequiredCleanDays": {
+      "type": "int",
+      "defaultValue": 3,
+      "minValue": 1,
+      "metadata": {
+        "description": "Clean trailing 24-hour windows required before throughput decreases are allowed."
+      }
+    },
+    "levelingAgressionPercent": {
+      "type": "int",
+      "defaultValue": 10,
+      "minValue": 1,
+      "metadata": {
+        "description": "How aggressively to rebalance each run. This is the percent of movable throughput shifted in one run."
+      }
+    },
+    "throughputLimitMetricAllowance": {
+      "type": "int",
+      "defaultValue": 0,
+      "minValue": 0,
+      "metadata": {
+        "description": "Maximum acceptable throughputLimitReached average before a volume is treated as constrained."
+      }
+    },
+    "excludeTagKey": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional volume exclusion tag key. Blank selects the default for the active mode."
+      }
+    },
+    "excludeTagValue": {
+      "type": "string",
+      "defaultValue": "true",
+      "metadata": {
+        "description": "Volume tag value used with excludeTagKey."
       }
     },
     "scheduleStartDelayMinutes": {
@@ -53,29 +99,106 @@
         "description": "Minutes from deployment time until the first scheduled run starts."
       }
     },
+    "scheduleBaseTimeUtc": {
+      "type": "string",
+      "defaultValue": "[utcNow('u')]",
+      "metadata": {
+        "description": "Deployment timestamp used to calculate the first scheduled run. Leave the default value."
+      }
+    },
     "runbookScriptUri": {
       "type": "string",
-      "defaultValue": "https://raw.githubusercontent.com/tvanroo/public-anf-toolbox/main/ANF%20QoS%20Mimic%20Auto/ANF-QoS-Autoscale-MimicAuto.ps1",
+      "defaultValue": "https://raw.githubusercontent.com/tvanroo/public-anf-toolbox/main/ANF%20QoS/ANF-QoS-Autoscale.ps1",
       "metadata": {
         "description": "Source URL of the runbook script file to import and publish."
       }
+    },
+    "mode": {
+      "type": "string",
+      "allowedValues": [
+        "SelfLeveling",
+        "Performance",
+        "MimicAuto",
+        "VolumeEquity"
+      ],
+      "metadata": {
+        "description": "Active QoS allocation policy. Change ANF_QosMode after deployment to select another policy."
+      },
+      "defaultValue": "MimicAuto"
+    },
+    "enablePoolScaling": {
+      "type": "string",
+      "allowedValues": [
+        "Yes",
+        "No"
+      ],
+      "defaultValue": "No"
+    },
+    "poolGrowthCeilings": {
+      "type": "string",
+      "defaultValue": "{}",
+      "metadata": {
+        "description": "JSON object keyed by full pool resource ID, with integer ceilings in TiB for classic pools or MiB/s for FSL."
+      }
+    },
+    "poolGrowthLookBackHours": {
+      "type": "int",
+      "defaultValue": 24,
+      "minValue": 1,
+      "metadata": {
+        "description": "Growth observation window in hours."
+      }
+    },
+    "poolShrinkCleanDays": {
+      "type": "int",
+      "defaultValue": 3,
+      "minValue": 1,
+      "metadata": {
+        "description": "Required clean period in days before a shrink."
+      }
+    },
+    "poolGrowthLimitHitPercent": {
+      "type": "int",
+      "defaultValue": 5,
+      "minValue": 0,
+      "metadata": {
+        "description": "Percent of samples that must exceed throughput limits."
+      }
+    },
+    "poolGrowthUtilizationPercent": {
+      "type": "int",
+      "defaultValue": 85,
+      "minValue": 1,
+      "metadata": {
+        "description": "Concurrent utilization percentage for proportional modes."
+      }
+    },
+    "poolShrinkUtilizationPercent": {
+      "type": "int",
+      "defaultValue": 50,
+      "minValue": 1,
+      "metadata": {
+        "description": "Maximum observed 95th percentile pool utilization before a shrink."
+      }
+    },
+    "postShrinkVolumeUtilizationPercent": {
+      "type": "int",
+      "defaultValue": 75,
+      "minValue": 1,
+      "metadata": {
+        "description": "Maximum projected 95th percentile throughput utilization after shrinking."
+      }
     }
-  },
-  "variables": {
-    "sharedTemplateUri": "https://raw.githubusercontent.com/tvanroo/public-anf-toolbox/main/ANF%20QoS%20Mimic%20Auto/deploy/azuredeploy.json",
-    "editableTestModeVariable": "ANF_TestMode",
-    "editableCapacityPoolResourceIdVariable": "ANF_CapacityPoolResourceId",
-    "editableMinimumThroughputVariable": "ANF_MinimumThroughputPerVolume"
   },
   "resources": [
     {
       "type": "Microsoft.Resources/deployments",
       "apiVersion": "2022-09-01",
-      "name": "anf-qos-mimic-auto-gov",
+      "name": "[concat('anf-qos-', uniqueString(deployment().name))]",
       "properties": {
         "mode": "Incremental",
         "templateLink": {
-          "uri": "[variables('sharedTemplateUri')]",
+          "uri": "https://raw.githubusercontent.com/tvanroo/public-anf-toolbox/main/ANF%20QoS/deploy/azuredeploy.json",
           "contentVersion": "1.0.0.0"
         },
         "parameters": {
@@ -88,34 +211,68 @@
           "testMode": {
             "value": "[parameters('testMode')]"
           },
+          "convertToManualMode": {
+            "value": "[parameters('convertToManualMode')]"
+          },
           "minimumThroughputPerVolume": {
             "value": "[parameters('minimumThroughputPerVolume')]"
           },
-          "convertToManualMode": {
-            "value": "[parameters('convertToManualMode')]"
+          "throughputLookBackHours": {
+            "value": "[parameters('throughputLookBackHours')]"
+          },
+          "decreaseRequiredCleanDays": {
+            "value": "[parameters('decreaseRequiredCleanDays')]"
+          },
+          "levelingAgressionPercent": {
+            "value": "[parameters('levelingAgressionPercent')]"
+          },
+          "throughputLimitMetricAllowance": {
+            "value": "[parameters('throughputLimitMetricAllowance')]"
+          },
+          "excludeTagKey": {
+            "value": "[parameters('excludeTagKey')]"
+          },
+          "excludeTagValue": {
+            "value": "[parameters('excludeTagValue')]"
           },
           "scheduleStartDelayMinutes": {
             "value": "[parameters('scheduleStartDelayMinutes')]"
           },
+          "scheduleBaseTimeUtc": {
+            "value": "[parameters('scheduleBaseTimeUtc')]"
+          },
           "runbookScriptUri": {
             "value": "[parameters('runbookScriptUri')]"
+          },
+          "mode": {
+            "value": "[parameters('mode')]"
+          },
+          "enablePoolScaling": {
+            "value": "[parameters('enablePoolScaling')]"
+          },
+          "poolGrowthCeilings": {
+            "value": "[parameters('poolGrowthCeilings')]"
+          },
+          "poolGrowthLookBackHours": {
+            "value": "[parameters('poolGrowthLookBackHours')]"
+          },
+          "poolShrinkCleanDays": {
+            "value": "[parameters('poolShrinkCleanDays')]"
+          },
+          "poolGrowthLimitHitPercent": {
+            "value": "[parameters('poolGrowthLimitHitPercent')]"
+          },
+          "poolGrowthUtilizationPercent": {
+            "value": "[parameters('poolGrowthUtilizationPercent')]"
+          },
+          "poolShrinkUtilizationPercent": {
+            "value": "[parameters('poolShrinkUtilizationPercent')]"
+          },
+          "postShrinkVolumeUtilizationPercent": {
+            "value": "[parameters('postShrinkVolumeUtilizationPercent')]"
           }
         }
       }
     }
-  ],
-  "outputs": {
-    "testModeVariable": {
-      "type": "string",
-      "value": "[variables('editableTestModeVariable')]"
-    },
-    "capacityPoolResourceIdVariable": {
-      "type": "string",
-      "value": "[variables('editableCapacityPoolResourceIdVariable')]"
-    },
-    "minimumThroughputVariable": {
-      "type": "string",
-      "value": "[variables('editableMinimumThroughputVariable')]"
-    }
-  }
+  ]
 }

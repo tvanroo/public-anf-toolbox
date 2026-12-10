@@ -28,6 +28,8 @@ Most mutating scripts default to test or preview mode and require an explicit op
 
 ### QoS Automation
 
+The [unified ANF QoS runbook](ANF%20QoS/README.md) offers four manually selected allocation modes. Each entry below keeps its own Deploy to Azure button and preselects the corresponding mode. All modes support read-only shadow comparisons and optional classic or Flexible Service Level pool scaling. Pool scaling starts disabled.
+
 - [Mimic Auto](https://github.com/tvanroo/public-anf-toolbox/blob/main/ANF%20QoS%20Mimic%20Auto)
     - Allocates _all_ pool throughput to volumes based on relative volume size. Result: Volume performance is governed by volume size.
 - [Volume Equity](https://github.com/tvanroo/public-anf-toolbox/blob/main/ANF%20QoS%20Volume%20Equity)
