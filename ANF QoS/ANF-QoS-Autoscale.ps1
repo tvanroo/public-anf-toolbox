@@ -9,49 +9,13 @@ This repository is published publicly as a resource for other Azure NetApp Files
 By using any content from this repository, you acknowledge that you do so at your own risk and that you are solely responsible for any consequences that may arise.
 *********************** WARNING: UNSUPPORTED SCRIPT. USE AT YOUR OWN RISK. ************************
 
-Last Edit Date: 07/02/2026
 https://github.com/tvanroo/public-anf-toolbox
 Author: Toby vanRoojen - toby.vanroojen (at) netapp.com
 
-Script Purpose:
-Reallocate Azure NetApp Files Manual QoS volume throughput based on throughputLimitReached metric pressure.
-This script is designed for Azure Automation and can also be run manually from Cloud Shell or a local PowerShell session.
-
-Important behavior:
-- Supports Standard, Premium, Ultra, and Flexible Service Level capacity pools.
-- Auto QoS classic pools are converted to Manual QoS when ANF_ConvertToManualMode is Yes. In test mode, this conversion is only reported.
-- Classic service level throughput per TiB is hard-coded: Standard=16, Premium=64, Ultra=128 MiB/s.
-- Managed volumes consume the available managed pool throughput budget; unused budget is redistributed proportionally instead of being left idle.
-- If planned volume throughput exceeds current pool throughput, classic pools are expanded by capacity and FSL pools are expanded by purchased throughput before volume increases.
-- FSL pool throughput decreases can be limited by a 24-hour cooldown after an increase.
-- Excluded volumes keep their existing throughput allocations, and that throughput is reserved before managed-volume allocation.
-- Decreases require clean throughputLimitReached windows before they are applied.
-- Every configured capacity pool is processed independently; no throughput, service-level, metric, or volume math crosses pool boundaries.
-
-Azure Automation Account Setup Requirements:
-1. REQUIRED MODULES:
-   - Az.Accounts
-
-2. REQUIRED RBAC PERMISSIONS for Managed Identity:
-   - Azure NetApp Files Administrator and Monitoring Reader on the target ANF account scope.
-
-3. SETTINGS:
-   Settings can be supplied as Azure Automation variables or as process environment variables with the same names.
-   Azure Automation variables are used first when running in an Automation Account; otherwise environment variables are used before defaults.
-
-   Required target settings:
-   - ANF_TenantId: Azure Tenant ID (string)
-   - ANF_CapacityPoolResourceId: One or more capacity pool Resource IDs separated by new lines, semicolons, or commas (string)
-
-   QoS settings:
-   - ANF_TestMode: "Yes" for preview, "No" for live changes (string, default: "Yes")
-   - ANF_ConvertToManualMode: "Yes" to convert classic Auto QoS pools to Manual QoS before assigning volume throughput (string, default: "Yes")
-   - ANF_MinimumThroughputPerVolume: Per-volume throughput floor in MiB/s (int, default: 1)
-   - ANF_ThroughputLookBackHours: Lookback window in hours for throughputLimitReached pressure (int, default: 24)
-   - ANF_DecreaseRequiredCleanDays: Count of clean trailing 24-hour windows required before decreases (int, default: 3)
-   - ANF_LevelingAgressionPercent: Percent of movable throughput shifted per run (int, default: 10)
-   - ANF_ThroughputLimitMetricAllowance: Maximum acceptable throughputLimitReached average (double, default: 0)
-   - ANF_ExcludeTagKey / ANF_ExcludeTagValue: Volumes with this tag key/value are ignored (defaults: ExcludeFromAnfQosSelfLeveling=true)
+.SYNOPSIS
+Manage ANF Manual QoS using a manually selected allocation mode.
+.DESCRIPTION
+See README.md for Automation variables, deployment presets, and upgrade instructions.
 #>
 
 $runningInAutomation = $false
@@ -309,16 +273,29 @@ if ($anfTargets.Count -eq 0) {
     throw "Missing required variable: ANF_CapacityPoolResourceId"
 }
 
+$mode = ([string](Get-AnfSetting -Name 'ANF_QosMode')).Trim()
+$modes = @('SelfLeveling', 'Performance', 'MimicAuto', 'VolumeEquity')
+if ($mode -notin $modes) {
+    throw "ANF_QosMode must be one of: $($modes -join ', ')."
+}
+$mode = [string]($modes -eq $mode)
 $testMode = "$((Get-AnfSetting -Name "ANF_TestMode" -Default "Yes"))"
 $convertToManualMode = "$((Get-AnfSetting -Name "ANF_ConvertToManualMode" -Default "Yes"))"
 $minimumThroughputPerVolume = Convert-AnfSettingToInt -Name "ANF_MinimumThroughputPerVolume" -Value (Get-AnfSetting -Name "ANF_MinimumThroughputPerVolume" -Default 1) -Minimum 1
-$throughputLookBackHours = Convert-AnfSettingToInt -Name "ANF_ThroughputLookBackHours" -Value (Get-AnfSetting -Name "ANF_ThroughputLookBackHours" -Default 24) -Minimum 1
+$throughputLookBackHours = Convert-AnfSettingToInt -Name "ANF_ThroughputLookBackHours" -Value (Get-AnfSetting -Name "ANF_ThroughputLookBackHours" -Default 0) -Minimum 0
+if ($throughputLookBackHours -eq 0) {
+    $throughputLookBackHours = if ($mode -eq 'Performance') { 168 } else { 24 }
+}
 $decreaseRequiredCleanDays = Convert-AnfSettingToInt -Name "ANF_DecreaseRequiredCleanDays" -Value (Get-AnfSetting -Name "ANF_DecreaseRequiredCleanDays" -Default 3) -Minimum 1
 $levelingAgressionPercent = Convert-AnfSettingToInt -Name "ANF_LevelingAgressionPercent" -Value (Get-AnfSetting -Name "ANF_LevelingAgressionPercent" -Default 10) -Minimum 1
 $throughputLimitMetricAllowance = Convert-AnfSettingToDouble -Name "ANF_ThroughputLimitMetricAllowance" -Value (Get-AnfSetting -Name "ANF_ThroughputLimitMetricAllowance" -Default 0) -Minimum 0
-$excludeTagKey = "$((Get-AnfSetting -Name "ANF_ExcludeTagKey" -Default "ExcludeFromAnfQosSelfLeveling"))"
+$excludeTagKey = "$((Get-AnfSetting -Name "ANF_ExcludeTagKey" -Default $(if ($mode -eq "SelfLeveling") { "ExcludeFromAnfQosSelfLeveling" } else { "ExcludeFromAnfQos$mode" })))"
+if ([string]::IsNullOrWhiteSpace($excludeTagKey)) {
+    $excludeTagKey = "ExcludeFromAnfQos$mode"
+}
 $excludeTagValue = "$((Get-AnfSetting -Name "ANF_ExcludeTagValue" -Default "true"))"
-$minimumFslPoolThroughputMibps = 128
+$selfLevelingLookBackHours = if ($mode -eq 'SelfLeveling') { $throughputLookBackHours } else { 24 }
+$performanceLookBackHours = if ($mode -eq 'Performance') { $throughputLookBackHours } else { 168 }
 
 if (-not (Test-AnfYes -Value $testMode) -and -not "$testMode".Trim().Equals("No", [System.StringComparison]::OrdinalIgnoreCase)) {
     Write-Error "Test Mode is not set to Yes or No. Exiting Script."
@@ -329,26 +306,26 @@ if (-not (Test-AnfYes -Value $convertToManualMode) -and -not "$convertToManualMo
     throw "Invalid conversion mode configuration"
 }
 
-Write-Output "=== ANF QoS Self Leveling Configuration ==="
-Write-Output "Execution Mode: $(if ($runningInAutomation) { 'Azure Automation Account' } else { 'Local/Manual Execution' })"
-Write-Output "Tenant ID: $tenantId"
-Write-Output "Capacity Pool Targets: $($anfTargets.Count)"
-foreach ($anfTarget in $anfTargets) {
-    Write-Output "  - $($anfTarget.CapacityPoolResourceId)"
-}
-Write-Output "Minimum Throughput Per Volume: $minimumThroughputPerVolume MiB/s"
-Write-Output "Throughput Lookback: $throughputLookBackHours hour(s)"
-Write-Output "Decrease Clean Windows: $decreaseRequiredCleanDays day(s)"
-Write-Output "Leveling Aggression: $levelingAgressionPercent percent"
-Write-Output "Throughput Limit Metric Allowance: $throughputLimitMetricAllowance"
-Write-Output "Exclude Tag: $excludeTagKey=$excludeTagValue"
-Write-Output "Convert Auto QoS to Manual: $convertToManualMode"
+Write-Output "ANF QoS mode: $mode"
 
-if (Test-AnfYes -Value $testMode) {
-    Write-Output "Running in TEST MODE - no changes will be made"
-} else {
-    Write-Output "Running in LIVE MODE - changes will be applied"
+$scalePools = [string](Get-AnfSetting -Name 'ANF_EnablePoolScaling' -Default 'No')
+if ($scalePools -notin @('Yes', 'No')) {
+    throw 'ANF_EnablePoolScaling must be Yes or No.'
 }
+$poolCeilings = ConvertFrom-Json -AsHashtable -InputObject ([string](Get-AnfSetting -Name 'ANF_PoolGrowthCeilings' -Default '{}')) -ErrorAction Stop
+$growthHours = Convert-AnfSettingToInt -Name 'ANF_PoolGrowthLookBackHours' -Value (Get-AnfSetting -Name 'ANF_PoolGrowthLookBackHours' -Default 24) -Minimum 1
+$shrinkDays = Convert-AnfSettingToInt -Name 'ANF_PoolShrinkCleanDays' -Value (Get-AnfSetting -Name 'ANF_PoolShrinkCleanDays' -Default 3) -Minimum 1
+$limitPercent = Convert-AnfSettingToDouble -Name 'ANF_PoolGrowthLimitHitPercent' -Value (Get-AnfSetting -Name 'ANF_PoolGrowthLimitHitPercent' -Default 5) -Minimum 0
+$busyPercent = Convert-AnfSettingToDouble -Name 'ANF_PoolGrowthUtilizationPercent' -Value (Get-AnfSetting -Name 'ANF_PoolGrowthUtilizationPercent' -Default 85) -Minimum 1
+$shrinkPercent = Convert-AnfSettingToDouble -Name 'ANF_PoolShrinkUtilizationPercent' -Value (Get-AnfSetting -Name 'ANF_PoolShrinkUtilizationPercent' -Default 50) -Minimum 1
+$postShrinkPercent = Convert-AnfSettingToDouble -Name 'ANF_PostShrinkVolumeUtilizationPercent' -Value (Get-AnfSetting -Name 'ANF_PostShrinkVolumeUtilizationPercent' -Default 75) -Minimum 1
+if ($limitPercent -ge 100 -or $busyPercent -gt 100 -or $shrinkPercent -ge $postShrinkPercent -or $postShrinkPercent -ge $busyPercent) {
+    throw 'Require a limit-hit threshold below 100%, and shrink threshold < post-shrink ceiling < growth utilization threshold <= 100%.'
+}
+if ($poolCeilings -isnot [System.Collections.IDictionary]) {
+    throw 'ANF_PoolGrowthCeilings must be a JSON object keyed by pool resource ID.'
+}
+$minimumFslPoolThroughputMibps = 128
 
 $anfApiVersion = "2026-04-01"
 $bytesPerGiB = [math]::Pow(1024, 3)
@@ -420,7 +397,7 @@ function New-AnfResourceId {
     return $resourceId
 }
 
-function Get-AnfMetricAverageValues {
+function Get-AnfMetricSamples {
     param(
         [Parameter(Mandatory=$true)][string]$ResourceId,
         [Parameter(Mandatory=$true)][string]$MetricName,
@@ -442,18 +419,31 @@ function Get-AnfMetricAverageValues {
     $metricsResourceId = "$ResourceId/providers/microsoft.insights/metrics"
     $metricsResponse = Invoke-AnfArmJson -Method "GET" -ResourceId $metricsResourceId -ApiVersion "2018-01-01" -QueryString $queryString
 
-    $averages = @()
     foreach ($metric in @($metricsResponse.value)) {
         foreach ($timeSeries in @($metric.timeseries)) {
             foreach ($dataPoint in @($timeSeries.data)) {
-                if ($null -ne $dataPoint.average) {
-                    $averages += [double]$dataPoint.average
+                if ($dataPoint.timeStamp -and $null -ne $dataPoint.average) {
+                    [pscustomobject]@{
+                        Timestamp = ([datetimeoffset]$dataPoint.timeStamp).UtcDateTime
+                        Average = [double]$dataPoint.average
+                    }
                 }
             }
         }
     }
+}
 
-    return $averages
+function Get-AnfMetricAverageValues {
+    param(
+        [string]$ResourceId,
+        [string]$MetricName,
+        [double]$LookBackHours,
+        [datetime]$StartTimeUtc,
+        [datetime]$EndTimeUtc,
+        [string]$Interval = 'PT5M'
+    )
+
+    (Get-AnfMetricSamples @PSBoundParameters).Average
 }
 
 function Get-AnfVolumeShortName {
@@ -563,15 +553,25 @@ function Get-AnfVolumes {
     )
 
     $resourceId = "$(New-AnfResourceId -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName -AccountName $AccountName -PoolName $PoolName)/volumes"
-    $volumesCandidate = Invoke-AnfArmJson -Method "GET" -ResourceId $resourceId -ApiVersion $anfApiVersion
-    $volumes = @()
-    if ($volumesCandidate -and $volumesCandidate.value) {
-        $volumes = @($volumesCandidate.value)
-    } elseif ($volumesCandidate -and $volumesCandidate.id) {
-        $volumes = @($volumesCandidate)
-    }
+    $response = Invoke-AnfArmJson -Method 'GET' -ResourceId $resourceId -ApiVersion $anfApiVersion
+    $seenPages = [System.Collections.Generic.HashSet[string]]::new()
+    while ($response) {
+        foreach ($volume in $response.value) {
+            Convert-AnfRestVolume -Volume $volume
+        }
+        if (-not $response.nextLink) {
+            break
+        }
 
-    return @($volumes | ForEach-Object { Convert-AnfRestVolume -Volume $_ })
+        $next = [uri]$response.nextLink
+        $management = [uri](Get-AzContext -ErrorAction Stop).Environment.ResourceManagerUrl
+        if ($next.Scheme -ne $management.Scheme -or $next.Authority -ne $management.Authority -or
+            $next.AbsolutePath -ne $resourceId -or -not $seenPages.Add($next.AbsoluteUri)) {
+            throw "Unexpected volume pagination link for '$resourceId'."
+        }
+        $query = $next.Query.TrimStart('?') -split '&' | Where-Object { $_ -notmatch '^api-version=' }
+        $response = Invoke-AnfArmJson -Method 'GET' -ResourceId $resourceId -ApiVersion $anfApiVersion -QueryString ($query -join '&')
+    }
 }
 
 function Update-AnfPoolQosTypeManual {
@@ -622,26 +622,8 @@ function Update-AnfFslPoolThroughput {
         [Parameter(Mandatory=$true)][int]$TargetThroughputMibps
     )
 
-    $propertyCandidates = @("customThroughputMibps", "provisionedThroughputMibps", "totalThroughputMibps")
-    $lastError = $null
-    foreach ($propertyName in $propertyCandidates) {
-        try {
-            $body = @{
-                properties = @{
-                    $propertyName = $TargetThroughputMibps
-                }
-            } | ConvertTo-Json -Depth 3
-            $null = Invoke-AnfArmJson -Method "PATCH" -ResourceId $PoolResourceId -ApiVersion "2024-07-01-preview" -BodyJson $body
-            return
-        } catch {
-            $lastError = $_
-            if ("$($_.Exception.Message)" -match "cool.?down") {
-                throw "FSL pool throughput decrease is blocked by the 24-hour cooldown after a previous increase. $($_.Exception.Message)"
-            }
-        }
-    }
-
-    throw "Failed to update FSL pool throughput to $TargetThroughputMibps MiB/s. Last error: $($lastError.Exception.Message)"
+    $body = @{ properties = @{ customThroughputMibps = $TargetThroughputMibps } } | ConvertTo-Json -Depth 3
+    $null = Invoke-AnfArmJson -Method 'PATCH' -ResourceId $PoolResourceId -ApiVersion $anfApiVersion -BodyJson $body
 }
 
 function Get-AnfPoolThroughputBudgetMibps {
@@ -664,25 +646,6 @@ function Get-AnfPoolThroughputBudgetMibps {
     return (Convert-ToWholeThroughputMibps -Value ($poolTiB * $throughputPerTiB) -Minimum 1)
 }
 
-function Get-AnfClassicPoolSizingForThroughput {
-    param(
-        [Parameter(Mandatory=$true)][object]$Pool,
-        [Parameter(Mandatory=$true)][int]$TargetPoolThroughputMibps
-    )
-
-    $throughputPerTiB = Get-AnfClassicManualThroughputPerTiB -ServiceLevel $Pool.ServiceLevel
-    $requiredTiB = [int][math]::Ceiling([double]$TargetPoolThroughputMibps / [double]$throughputPerTiB)
-    $currentTiB = [int][math]::Ceiling([double]$Pool.Size / $bytesPerTiB)
-    $targetTiB = [math]::Max(1, [math]::Max($requiredTiB, $currentTiB))
-
-    return [PSCustomObject]@{
-        SizeTiB = [int]$targetTiB
-        SizeBytes = [double]($targetTiB * $bytesPerTiB)
-        ThroughputMibps = [int]($targetTiB * $throughputPerTiB)
-        ThroughputPerTiB = [int]$throughputPerTiB
-    }
-}
-
 function Wait-AnfPoolThroughputBudget {
     param(
         [Parameter(Mandatory=$true)][string]$SubscriptionId,
@@ -698,8 +661,8 @@ function Wait-AnfPoolThroughputBudget {
         $budget = Get-AnfPoolThroughputBudgetMibps -Pool $pool
         $provisioningState = "$($pool.ProvisioningState)"
         $poolReady = [string]::IsNullOrWhiteSpace($provisioningState) -or $provisioningState.Equals("Succeeded", [System.StringComparison]::OrdinalIgnoreCase)
-        if ($budget -ge $TargetPoolThroughputMibps -and $poolReady) {
-            Write-Output "Confirmed pool throughput budget is $budget MiB/s."
+        if ($budget -eq $TargetPoolThroughputMibps -and $poolReady) {
+            Write-Verbose "Confirmed pool throughput budget is $budget MiB/s."
             return $pool
         }
 
@@ -707,7 +670,7 @@ function Wait-AnfPoolThroughputBudget {
             throw "Timed out waiting for pool throughput budget to reach $TargetPoolThroughputMibps MiB/s and provisioning to complete. Current budget: $budget MiB/s. Current provisioning state: $provisioningState."
         }
 
-        Write-Output "Waiting for pool throughput budget to reach $TargetPoolThroughputMibps MiB/s and provisioning to complete. Current budget: $budget MiB/s. Current provisioning state: $provisioningState."
+        Write-Verbose "Waiting for pool throughput budget to reach $TargetPoolThroughputMibps MiB/s and provisioning to complete. Current budget: $budget MiB/s. Current provisioning state: $provisioningState."
         Start-Sleep -Seconds $poolUpdateWaitSleepSeconds
     } while ($true)
 }
@@ -871,6 +834,416 @@ function Get-AnfSelfLevelingPlan {
     return @($volumeRows | Sort-Object -Property NetChangeInThroughputMibps, ShortName)
 }
 
+function Get-AnfPerformancePlan {
+    param(
+        [Parameter(Mandatory=$true)][object[]]$Volumes,
+        [Parameter(Mandatory=$true)][int]$PoolThroughputBudgetMibps,
+        [Parameter(Mandatory=$true)][int]$MinimumThroughputPerVolume
+    )
+
+    if ($Volumes.Count -eq 0) {
+        return @()
+    }
+
+    $minimumTotal = $Volumes.Count * $MinimumThroughputPerVolume
+    if ($minimumTotal -gt $PoolThroughputBudgetMibps) {
+        throw "Minimum throughput requirement exceeds available pool throughput. Volumes=$($Volumes.Count), MinimumPerVolume=$MinimumThroughputPerVolume MiB/s, Required=$minimumTotal MiB/s, Available=$PoolThroughputBudgetMibps MiB/s."
+    }
+
+    $totalThroughputMetric = [double](($Volumes | Measure-Object -Property ThroughputMetric -Sum).Sum)
+    $sizeFallbackUsed = $false
+    $weightPropertyName = "ThroughputMetric"
+    $weightDenominator = $totalThroughputMetric
+
+    if ($weightDenominator -le 0) {
+        $sizeFallbackUsed = $true
+        $weightPropertyName = "SizeGiB"
+        $weightDenominator = [double](($Volumes | Measure-Object -Property SizeGiB -Sum).Sum)
+        if ($weightDenominator -le 0) {
+            throw "Total throughput metric and total volume size are both 0. Cannot calculate performance allocation."
+        }
+    }
+
+    $remainingThroughput = $PoolThroughputBudgetMibps - $minimumTotal
+    $planRows = foreach ($volume in $Volumes) {
+        $weightValue = [double]$volume.$weightPropertyName
+        $metricWeightPercentage = if ($weightDenominator -gt 0) { [math]::Round(($weightValue / $weightDenominator) * 100, 3) } else { 0 }
+        $rawTarget = $MinimumThroughputPerVolume + (($remainingThroughput * $weightValue) / $weightDenominator)
+        $floorTarget = [math]::Floor($rawTarget)
+        [PSCustomObject]@{
+            ShortName = $volume.ShortName
+            VolumeId = $volume.VolumeId
+            SizeGiB = $volume.SizeGiB
+            ThroughputMetric = [math]::Round([double]$volume.ThroughputMetric, 3)
+            MetricWeightPercentage = $metricWeightPercentage
+            SizeFallbackUsed = $sizeFallbackUsed
+            CurrentThroughputMibps = [int][math]::Round([double]$volume.CurrentThroughputMibps, 0, [System.MidpointRounding]::AwayFromZero)
+            NewThroughputMibps = [int]$floorTarget
+            FractionalRemainder = [double]($rawTarget - $floorTarget)
+            NetChangeInThroughputMibps = 0
+        }
+    }
+
+    $allocatedThroughput = [int](($planRows | Measure-Object -Property NewThroughputMibps -Sum).Sum)
+    $remainingRoundingThroughput = $PoolThroughputBudgetMibps - $allocatedThroughput
+    if ($remainingRoundingThroughput -gt 0) {
+        $roundingOrder = @(
+            $planRows | Sort-Object `
+                @{ Expression = 'FractionalRemainder'; Descending = $true },
+                @{ Expression = 'ShortName'; Ascending = $true }
+        )
+        foreach ($row in @($roundingOrder | Select-Object -First $remainingRoundingThroughput)) {
+            $row.NewThroughputMibps += 1
+        }
+    }
+
+    foreach ($row in $planRows) {
+        $row.NetChangeInThroughputMibps = $row.NewThroughputMibps - $row.CurrentThroughputMibps
+    }
+
+    return @($planRows | Sort-Object -Property NetChangeInThroughputMibps, ShortName)
+}
+
+function Get-AnfMimicAutoPlan {
+    param(
+        [Parameter(Mandatory=$true)][object[]]$Volumes,
+        [Parameter(Mandatory=$true)][int]$PoolThroughputBudgetMibps,
+        [Parameter(Mandatory=$true)][int]$MinimumThroughputPerVolume
+    )
+
+    if ($Volumes.Count -eq 0) {
+        return @()
+    }
+
+    $minimumTotal = $Volumes.Count * $MinimumThroughputPerVolume
+    if ($minimumTotal -gt $PoolThroughputBudgetMibps) {
+        throw "Minimum throughput requirement exceeds available pool throughput. Volumes=$($Volumes.Count), MinimumPerVolume=$MinimumThroughputPerVolume MiB/s, Required=$minimumTotal MiB/s, Available=$PoolThroughputBudgetMibps MiB/s."
+    }
+
+    $totalSizeGiB = [double](($Volumes | Measure-Object -Property SizeGiB -Sum).Sum)
+    if ($totalSizeGiB -le 0) {
+        throw "Total volume size is 0 GiB. Cannot calculate mimic-auto allocation."
+    }
+
+    $remainingThroughput = $PoolThroughputBudgetMibps - $minimumTotal
+    $planRows = foreach ($volume in $Volumes) {
+        $rawTarget = $MinimumThroughputPerVolume + (($remainingThroughput * [double]$volume.SizeGiB) / $totalSizeGiB)
+        $floorTarget = [math]::Floor($rawTarget)
+        [PSCustomObject]@{
+            ShortName = $volume.ShortName
+            VolumeId = $volume.VolumeId
+            SizeGiB = $volume.SizeGiB
+            CapacityPercentage = [math]::Round(([double]$volume.SizeGiB / $totalSizeGiB) * 100, 3)
+            CurrentThroughputMibps = [int][math]::Round([double]$volume.CurrentThroughputMibps, 0, [System.MidpointRounding]::AwayFromZero)
+            NewThroughputMibps = [int]$floorTarget
+            FractionalRemainder = [double]($rawTarget - $floorTarget)
+            NetChangeInThroughputMibps = 0
+        }
+    }
+
+    $allocatedThroughput = [int](($planRows | Measure-Object -Property NewThroughputMibps -Sum).Sum)
+    $remainingRoundingThroughput = $PoolThroughputBudgetMibps - $allocatedThroughput
+    if ($remainingRoundingThroughput -gt 0) {
+        foreach ($row in @($planRows | Sort-Object -Property FractionalRemainder, ShortName -Descending | Select-Object -First $remainingRoundingThroughput)) {
+            $row.NewThroughputMibps += 1
+        }
+    }
+
+    foreach ($row in $planRows) {
+        $row.NetChangeInThroughputMibps = $row.NewThroughputMibps - $row.CurrentThroughputMibps
+    }
+
+    return @($planRows | Sort-Object -Property NetChangeInThroughputMibps, ShortName)
+}
+
+function Get-AnfVolumeEquityPlan {
+    param(
+        [Parameter(Mandatory=$true)][object[]]$Volumes,
+        [Parameter(Mandatory=$true)][int]$PoolThroughputBudgetMibps,
+        [Parameter(Mandatory=$true)][int]$MinimumThroughputPerVolume
+    )
+
+    if ($Volumes.Count -eq 0) {
+        return @()
+    }
+
+    $minimumTotal = $Volumes.Count * $MinimumThroughputPerVolume
+    if ($minimumTotal -gt $PoolThroughputBudgetMibps) {
+        throw "Minimum throughput requirement exceeds available pool throughput. Volumes=$($Volumes.Count), MinimumPerVolume=$MinimumThroughputPerVolume MiB/s, Required=$minimumTotal MiB/s, Available=$PoolThroughputBudgetMibps MiB/s."
+    }
+
+    $baseTarget = [int][math]::Floor($PoolThroughputBudgetMibps / $Volumes.Count)
+    if ($baseTarget -lt $MinimumThroughputPerVolume) {
+        throw "Equal-share target is below the configured minimum throughput. Volumes=$($Volumes.Count), Target=$baseTarget MiB/s, MinimumPerVolume=$MinimumThroughputPerVolume MiB/s."
+    }
+
+    $remainderThroughput = [int]($PoolThroughputBudgetMibps - ($baseTarget * $Volumes.Count))
+    $volumeIndex = 0
+    $orderedVolumes = @($Volumes | Sort-Object -Property ShortName)
+    $planRows = foreach ($volume in $orderedVolumes) {
+        $extraThroughput = if ($volumeIndex -lt $remainderThroughput) { 1 } else { 0 }
+        $targetThroughput = $baseTarget + $extraThroughput
+        $volumeIndex += 1
+
+        [PSCustomObject]@{
+            ShortName = $volume.ShortName
+            VolumeId = $volume.VolumeId
+            SizeGiB = $volume.SizeGiB
+            ThroughputSharePercentage = [math]::Round(($targetThroughput / $PoolThroughputBudgetMibps) * 100, 3)
+            CurrentThroughputMibps = [int][math]::Round([double]$volume.CurrentThroughputMibps, 0, [System.MidpointRounding]::AwayFromZero)
+            NewThroughputMibps = [int]$targetThroughput
+            NetChangeInThroughputMibps = 0
+        }
+    }
+
+    foreach ($row in $planRows) {
+        $row.NetChangeInThroughputMibps = $row.NewThroughputMibps - $row.CurrentThroughputMibps
+    }
+
+    return @($planRows | Sort-Object -Property NetChangeInThroughputMibps, ShortName)
+}
+
+function Get-AnfModePlan {
+    param(
+        [Parameter(Mandatory)][ValidateSet('SelfLeveling', 'Performance', 'MimicAuto', 'VolumeEquity')][string]$Mode,
+        [Parameter(Mandatory)][object[]]$Volumes,
+        [Parameter(Mandatory)][int]$Budget
+    )
+
+    if ($Budget -lt $Volumes.Count * $minimumThroughputPerVolume) {
+        throw "The managed pool budget of $Budget MiB/s cannot satisfy the configured per-volume minimum."
+    }
+
+    $allocation = @{
+        Volumes = $Volumes
+        MinimumThroughputPerVolume = $minimumThroughputPerVolume
+    }
+    if ($Mode -eq 'SelfLeveling') {
+        return Get-AnfSelfLevelingPlan @allocation -ManagedThroughputBudgetMibps $Budget -LevelingAgressionPercent $levelingAgressionPercent -ThroughputLimitMetricAllowance $throughputLimitMetricAllowance
+    }
+
+    $allocation.PoolThroughputBudgetMibps = $Budget
+    switch ($Mode) {
+        'Performance' { Get-AnfPerformancePlan @allocation }
+        'MimicAuto' { Get-AnfMimicAutoPlan @allocation }
+        'VolumeEquity' { Get-AnfVolumeEquityPlan @allocation }
+    }
+}
+
+function Get-AnfPercentile {
+    param([double[]]$Values, [double]$Percentile)
+
+    if ($Values.Count -gt 0) {
+        $sorted = @($Values | Sort-Object)
+        $sorted[[int][math]::Ceiling($Percentile * $sorted.Count / 100) - 1]
+    }
+}
+
+function Get-AnfPoolTelemetry {
+    param([object[]]$Volumes, [int]$Hours, [datetime]$EndTimeUtc)
+
+    $startTimeUtc = $EndTimeUtc.AddHours(-$Hours)
+    $window = @{
+        LookBackHours = $Hours
+        StartTimeUtc = $startTimeUtc
+        EndTimeUtc = $EndTimeUtc
+    }
+    $volumeById = @{}
+    $buckets = @{}
+    for ($time = $startTimeUtc; $time -lt $EndTimeUtc; $time = $time.AddMinutes(5)) {
+        $buckets[$time] = [pscustomobject]@{ Count = 0; Throughput = 0.0 }
+    }
+    $expected = $buckets.Count
+
+    foreach ($volume in $Volumes) {
+        $throughput = @{}
+        $limits = @{}
+        foreach ($sample in Get-AnfMetricSamples @window -ResourceId $volume.Id -MetricName 'TotalThroughput') {
+            if ($buckets.ContainsKey($sample.Timestamp)) {
+                $throughput[$sample.Timestamp] = $sample.Average / 1MB
+            }
+        }
+        foreach ($sample in Get-AnfMetricSamples @window -ResourceId $volume.Id -MetricName 'throughputLimitReached') {
+            if ($buckets.ContainsKey($sample.Timestamp)) {
+                $limits[$sample.Timestamp] = $sample.Average
+            }
+        }
+        foreach ($time in $throughput.Keys) {
+            $buckets[$time].Count++
+            $buckets[$time].Throughput += $throughput[$time]
+        }
+        $volumeById[$volume.Id] = [pscustomobject]@{
+            Peak = Get-AnfPercentile -Values @($throughput.Values) -Percentile 95
+            Limits = $limits
+            Complete = $throughput.Count -eq $expected -and $limits.Count -eq $expected
+        }
+    }
+    $poolThroughput = @{}
+    foreach ($time in $buckets.Keys) {
+        if ($buckets[$time].Count -eq $Volumes.Count) {
+            $poolThroughput[$time] = $buckets[$time].Throughput
+        }
+    }
+    [pscustomobject]@{
+        Volume = $volumeById
+        PoolThroughput = $poolThroughput
+        Complete = $poolThroughput.Count -eq $expected -and @($volumeById.Values | Where-Object { -not $_.Complete }).Count -eq 0
+    }
+}
+
+function Write-AnfShadowPlans {
+    param([string]$ActiveMode, [object[]]$Volumes, [int]$Budget, [object]$Telemetry, [string[]]$ConstrainedIds)
+
+    if (-not $Telemetry.Complete) {
+        Write-Output 'Shadow recommendation withheld because the telemetry window is incomplete.'
+        return
+    }
+
+    $recommendations = @(foreach ($alternate in $modes | Where-Object { $_ -ne $ActiveMode }) {
+        try {
+            $candidate = @(Get-AnfModePlan -Mode $alternate -Volumes $Volumes -Budget $Budget)
+            Write-Host "Shadow mode (read only): $alternate"
+            $candidate | Format-Table ShortName, CurrentThroughputMibps, NewThroughputMibps |
+                Out-String | Write-Host
+
+            if (($candidate | Measure-Object -Property NewThroughputMibps -Sum).Sum -gt $Budget) {
+                continue
+            }
+            $leastGain = [double]::PositiveInfinity
+            $safe = $true
+            foreach ($row in $candidate) {
+                $peak = $Telemetry.Volume[$row.VolumeId].Peak
+                $gain = $row.NewThroughputMibps - $row.CurrentThroughputMibps
+                if ($row.VolumeId -in $ConstrainedIds) {
+                    $leastGain = [math]::Min($leastGain, $gain)
+                    if ($gain -lt 1 -or $peak -ge $row.NewThroughputMibps) {
+                        $safe = $false
+                    }
+                } elseif ($gain -lt 0 -and $peak -gt $postShrinkPercent / 100 * $row.NewThroughputMibps) {
+                    $safe = $false
+                }
+            }
+            if ($safe) {
+                [pscustomobject]@{ Mode = $alternate; SmallestGainMibps = $leastGain }
+            }
+        } catch {
+            Write-Warning "Could not calculate the $alternate shadow plan: $($_.Exception.Message)"
+        }
+    })
+    $best = $recommendations | Sort-Object SmallestGainMibps -Descending | Select-Object -First 1
+    if ($best) {
+        Write-Output "Consider manually choosing $($best.Mode). At the current pool budget, it increases each constrained volume's allocation by at least $($best.SmallestGainMibps) MiB/s."
+    } else {
+        Write-Output 'No alternate mode passed the same-budget shadow checks.'
+    }
+}
+
+function Get-AnfResizeCandidate {
+    param(
+        [object]$Pool,
+        [object[]]$AllVolumes,
+        [object[]]$Inputs,
+        [int]$Budget,
+        [int]$Reserved,
+        [string[]]$GrowFor,
+        [object]$ShrinkTelemetry
+    )
+
+    $flexible = Test-AnfFlexibleServiceLevel -ServiceLevel $Pool.ServiceLevel
+    $sizeTiB = [int]($Pool.Size / $bytesPerTiB)
+    $ceiling = 2048
+    $step = 1
+    $current = $sizeTiB
+    $rate = 1
+    $floor = 1
+    if ($flexible) {
+        $ceiling = $sizeTiB * 640
+        $current = $Budget
+        $step = [int][math]::Ceiling($current / 10)
+        $floor = $minimumFslPoolThroughputMibps
+    } else {
+        $rate = Get-AnfClassicManualThroughputPerTiB -ServiceLevel $Pool.ServiceLevel
+        if (@($AllVolumes | Where-Object { $_.Raw.properties.networkFeatures -ne 'Standard' }).Count -gt 0) {
+            $floor = 4
+        }
+        $totalQuota = ($AllVolumes | Measure-Object -Property UsageThreshold -Sum).Sum
+        if (@($AllVolumes | Where-Object UsageThreshold -le 0).Count -gt 0) {
+            $floor = $current
+        } else {
+            $floor = [math]::Max($floor, [math]::Ceiling($totalQuota / $bytesPerTiB))
+        }
+    }
+
+    if ($GrowFor.Count -gt 0) {
+        $configured = 0
+        foreach ($entry in $poolCeilings.GetEnumerator()) {
+            if ($entry.Key -eq $Pool.Id) {
+                $null = [int]::TryParse([string]$entry.Value, [ref]$configured)
+                break
+            }
+        }
+        if ($configured -le 0) {
+            Write-Warning "Growth held: configure an explicit maximum for '$($Pool.Id)'."
+            return
+        }
+        $target = [math]::Min($current + $step, [math]::Min($configured, $ceiling))
+        if ($target -le $current) {
+            Write-Warning "Growth held at the configured or Azure maximum for '$($Pool.Id)'."
+            return
+        }
+    } elseif ($ShrinkTelemetry) {
+        $target = [math]::Max($floor, $current - $step)
+        if ($target -ge $current) {
+            return
+        }
+    } else {
+        return
+    }
+
+    $targetBudget = [int]($target * $rate)
+    if ($targetBudget - $Reserved -lt $Inputs.Count * $minimumThroughputPerVolume) {
+        return
+    }
+    $plan = @(Get-AnfModePlan -Mode $mode -Volumes $Inputs -Budget ($targetBudget - $Reserved))
+    if (($plan | Measure-Object -Property NewThroughputMibps -Sum).Sum + $Reserved -gt $targetBudget) {
+        Write-Warning "Resize held: planned allocations exceed $targetBudget MiB/s."
+        return
+    }
+    foreach ($row in $plan) {
+        if ($row.VolumeId -in $GrowFor -and $row.NewThroughputMibps - $row.CurrentThroughputMibps -lt 1) {
+            Write-Warning "Growth held: the proposed step gives '$($row.ShortName)' less than 1 MiB/s of relief."
+            return
+        }
+        if ($ShrinkTelemetry -and $ShrinkTelemetry.Volume[$row.VolumeId].Peak -gt $row.NewThroughputMibps * $postShrinkPercent / 100) {
+            Write-Warning "Shrink held: '$($row.ShortName)' needs more headroom than the $targetBudget MiB/s pool can provide."
+            return
+        }
+    }
+    if ($ShrinkTelemetry) {
+        $poolPeak = Get-AnfPercentile -Values @($ShrinkTelemetry.PoolThroughput.Values) -Percentile 95
+        if ($poolPeak -gt $targetBudget * $postShrinkPercent / 100) {
+            Write-Warning "Shrink held: concurrent pool demand exceeds projected headroom at $targetBudget MiB/s."
+            return
+        }
+    }
+
+    [pscustomobject]@{
+        Budget = $targetBudget
+        SizeBytes = if ($flexible) { $Pool.Size } else { [long]($target * $bytesPerTiB) }
+        VolumePlan = $plan
+    }
+}
+
+function Update-AnfPoolBudget {
+    param([object]$Pool, [object]$Resize)
+
+    if (Test-AnfFlexibleServiceLevel -ServiceLevel $Pool.ServiceLevel) {
+        Update-AnfFslPoolThroughput -PoolResourceId $Pool.Id -TargetThroughputMibps $Resize.Budget
+    } else {
+        Update-AnfPoolSize -PoolResourceId $Pool.Id -TargetSizeBytes $Resize.SizeBytes
+    }
+}
+
 Write-Output "Authenticating to Azure..."
 try {
     try {
@@ -941,176 +1314,166 @@ try {
 
     Write-Output "Pool details: ServiceLevel=$($anfPool.ServiceLevel); QoS=$($anfPool.QosType); SizeGiB=$([math]::Round($anfPool.Size / $bytesPerGiB, 0)); TotalThroughputMibps=$($anfPool.TotalThroughputMibps)"
 
-    if ($anfPool.QosType -ne "Manual") {
-        if ($isFlexibleServiceLevel) {
-            throw "Flexible Service Level pools require Manual QoS. Pool '$anfPoolName' has QoS type '$($anfPool.QosType)'."
-        }
-        if (-not (Test-AnfYes -Value $convertToManualMode)) {
-            throw "Manual QoS is required. Pool '$anfPoolName' is '$($anfPool.QosType)' and ANF_ConvertToManualMode is '$convertToManualMode'."
-        }
-        if (Test-AnfYes -Value $testMode) {
-            Write-Output "TEST MODE: Capacity pool QoS would be converted from '$($anfPool.QosType)' to Manual before volume throughput updates."
-        } else {
-            Write-Output "Converting capacity pool QoS from '$($anfPool.QosType)' to Manual..."
-            Update-AnfPoolQosTypeManual -PoolResourceId $anfPool.Id
-            $anfPool = Get-AnfPool -SubscriptionId $subscriptionId -ResourceGroupName $resourceGroupName -AccountName $anfAccountName -PoolName $anfPoolName
-        }
+    $needsManualConversion = $anfPool.QosType -ne 'Manual'
+    if ($needsManualConversion -and ($anfPool.QosType -ne 'Auto' -or $isFlexibleServiceLevel -or -not (Test-AnfYes $convertToManualMode))) {
+        throw "Pool '$anfPoolName' requires supported Manual QoS. Current QoS: $($anfPool.QosType)."
     }
 
-    $poolThroughputBudgetMibps = Get-AnfPoolThroughputBudgetMibps -Pool $anfPool
-    if ($isFlexibleServiceLevel) {
-        Write-Output "FSL uses the current manual pool throughput as the self-leveling budget: $poolThroughputBudgetMibps MiB/s"
-    } else {
+    $poolBudget = Get-AnfPoolThroughputBudgetMibps -Pool $anfPool
+    $volumes = @(Get-AnfVolumes -SubscriptionId $subscriptionId -ResourceGroupName $resourceGroupName -AccountName $anfAccountName -PoolName $anfPoolName)
+    $managed = @($volumes | Where-Object { -not (Test-AnfTagMatch -Tags $_.Tags -TagKey $excludeTagKey -TagValue $excludeTagValue) })
+    if ($managed.Count -eq 0) {
+        Write-Output "No managed volumes in pool '$anfPoolName'."
+        continue
+    }
+
+    $excluded = @($volumes | Where-Object { Test-AnfTagMatch -Tags $_.Tags -TagKey $excludeTagKey -TagValue $excludeTagValue })
+    if ($needsManualConversion) {
         $classicRate = Get-AnfClassicManualThroughputPerTiB -ServiceLevel $anfPool.ServiceLevel
-        Write-Output "Classic service level throughput budget: $classicRate MiB/s per TiB x $([math]::Round($anfPool.Size / $bytesPerTiB, 3)) TiB = $poolThroughputBudgetMibps MiB/s"
-    }
-
-    $anfVolumes = @(Get-AnfVolumes -SubscriptionId $subscriptionId -ResourceGroupName $resourceGroupName -AccountName $anfAccountName -PoolName $anfPoolName)
-    if ($anfVolumes.Count -eq 0) {
-        Write-Warning "No volumes found in Azure NetApp Files capacity pool '$anfPoolName'. Skipping pool."
-        continue
-    }
-
-    $excludedVolumes = @()
-    $managedVolumes = @()
-    foreach ($anfVolume in $anfVolumes) {
-        if (Test-AnfTagMatch -Tags $anfVolume.Tags -TagKey $excludeTagKey -TagValue $excludeTagValue) {
-            $excludedVolumes += $anfVolume
-        } else {
-            $managedVolumes += $anfVolume
+        foreach ($volume in $excluded) {
+            $volume.ThroughputMibps = $volume.UsageThreshold / $bytesPerTiB * $classicRate
         }
     }
-    if ($managedVolumes.Count -eq 0) {
-        Write-Warning "All volumes in '$anfPoolName' are excluded by tag $excludeTagKey=$excludeTagValue. Skipping pool."
-        continue
-    }
-
-    $excludedThroughputMibps = [int][math]::Round([double](($excludedVolumes | Measure-Object -Property ThroughputMibps -Sum).Sum), 0, [System.MidpointRounding]::AwayFromZero)
-    $managedThroughputBudgetMibps = [int]($poolThroughputBudgetMibps - $excludedThroughputMibps)
-    $minimumManagedThroughputMibps = [int]($managedVolumes.Count * $minimumThroughputPerVolume)
-    $planningManagedThroughputBudgetMibps = [int][math]::Max($managedThroughputBudgetMibps, $minimumManagedThroughputMibps)
-    Write-Output "Excluded volume throughput reserved: $excludedThroughputMibps MiB/s across $($excludedVolumes.Count) volume(s)"
-    Write-Output "Current managed throughput budget: $managedThroughputBudgetMibps MiB/s"
-    if ($managedThroughputBudgetMibps -lt $minimumManagedThroughputMibps) {
-        Write-Warning "Current pool throughput cannot satisfy excluded volume reservations and managed volume minimums. The run will plan a pool throughput increase before managed volume updates."
-    }
-
-    $volumeInputs = foreach ($anfVolume in $managedVolumes) {
-        $metricValues = @(Get-AnfMetricAverageValues -ResourceId $anfVolume.Id -MetricName 'throughputLimitReached' -LookBackHours $throughputLookBackHours)
-        $throughputLimitMetric = 0
-        if ($metricValues.Count -gt 0) {
-            $throughputLimitMetric = [math]::Round([double](($metricValues | Measure-Object -Average).Average), 3)
+    $reserved = [int][math]::Ceiling(($excluded | Measure-Object -Property ThroughputMibps -Sum).Sum)
+    $inputs = @(foreach ($volume in $managed) {
+        $current = $volume.ThroughputMibps
+        if ($needsManualConversion) {
+            $current = $volume.UsageThreshold / $bytesPerTiB * (Get-AnfClassicManualThroughputPerTiB -ServiceLevel $anfPool.ServiceLevel)
         }
-        $cleanLastNFullDays = Test-AnfMetricCleanForWindows -VolumeResourceId $anfVolume.Id -CleanWindowDays $decreaseRequiredCleanDays -Allowance $throughputLimitMetricAllowance
-        [PSCustomObject]@{
-            ShortName = $anfVolume.Name
-            VolumeId = $anfVolume.Id
-            ThroughputLimitMetric = $throughputLimitMetric
-            CurrentThroughputMibps = $anfVolume.ThroughputMibps
-            CleanLastNFullDays = $cleanLastNFullDays
+
+        $performance = @(Get-AnfMetricAverageValues -ResourceId $volume.Id -MetricName 'TotalThroughput' -LookBackHours $performanceLookBackHours)
+        $limits = @(Get-AnfMetricAverageValues -ResourceId $volume.Id -MetricName 'throughputLimitReached' -LookBackHours $selfLevelingLookBackHours)
+        [pscustomobject]@{
+            ShortName = $volume.Name
+            VolumeId = $volume.Id
+            SizeGiB = $volume.UsageThreshold / $bytesPerGiB
+            CurrentThroughputMibps = $current
+            ThroughputMetric = [double]($performance | Measure-Object -Average).Average
+            ThroughputLimitMetric = [double]($limits | Measure-Object -Average).Average
+            CleanLastNFullDays = Test-AnfMetricCleanForWindows -VolumeResourceId $volume.Id -CleanWindowDays $decreaseRequiredCleanDays -Allowance $throughputLimitMetricAllowance
         }
+    })
+
+    # Ignore the open interval and leave one more interval for metric ingestion.
+    $now = [datetime]::UtcNow
+    $metricEnd = $now.Date.AddMinutes(5 * [math]::Floor($now.TimeOfDay.TotalMinutes / 5) - 5)
+    $telemetry = Get-AnfPoolTelemetry -Volumes $volumes -Hours $growthHours -EndTimeUtc $metricEnd
+    $limited = @($inputs | Where-Object {
+        $limits = $telemetry.Volume[$_.VolumeId].Limits
+        $limits.Count -gt 0 -and @($limits.Values | Where-Object { $_ -gt 0 }).Count / $limits.Count -gt ($limitPercent / 100)
+    })
+    $busyWhileLimited = @($limited | Where-Object {
+        $limits = $telemetry.Volume[$_.VolumeId].Limits
+        @($limits.Keys | Where-Object { $limits[$_] -gt 0 -and $telemetry.PoolThroughput[$_] -ge ($busyPercent / 100) * $poolBudget }).Count / $limits.Count -gt ($limitPercent / 100)
+    })
+    if ($limited.Count -gt 0 -and $busyWhileLimited.Count -eq 0) {
+        Write-Output 'Volumes are hitting throughput limits while the pool has headroom. Reviewing alternate allocation modes.'
+        Write-AnfShadowPlans -ActiveMode $mode -Volumes $inputs -Budget ($poolBudget - $reserved) -Telemetry $telemetry -ConstrainedIds $limited.VolumeId
     }
 
-    $finalData = @(Get-AnfSelfLevelingPlan -Volumes $volumeInputs -ManagedThroughputBudgetMibps $planningManagedThroughputBudgetMibps -MinimumThroughputPerVolume $minimumThroughputPerVolume -LevelingAgressionPercent $levelingAgressionPercent -ThroughputLimitMetricAllowance $throughputLimitMetricAllowance)
-    $plannedManagedTargetThroughputMibps = [int](($finalData | Measure-Object -Property NewThroughputMibps -Sum).Sum)
-    $plannedPoolTargetThroughputMibps = [int]($plannedManagedTargetThroughputMibps + $excludedThroughputMibps)
-    $classicPoolTargetSizing = $null
-
+    $plan = @(Get-AnfModePlan -Mode $mode -Volumes $inputs -Budget ($poolBudget - $reserved))
+    $resize = $null
+    $sizeTiB = [int]($anfPool.Size / $bytesPerTiB)
     if ($isFlexibleServiceLevel) {
-        if ($plannedPoolTargetThroughputMibps -lt $minimumFslPoolThroughputMibps) {
-            $plannedPoolTargetThroughputMibps = $minimumFslPoolThroughputMibps
-        }
-        $expandedManagedThroughputBudgetMibps = [int]($plannedPoolTargetThroughputMibps - $excludedThroughputMibps)
-        if ($expandedManagedThroughputBudgetMibps -gt $plannedManagedTargetThroughputMibps) {
-            $finalData = @(Get-AnfSelfLevelingPlan -Volumes $volumeInputs -ManagedThroughputBudgetMibps $expandedManagedThroughputBudgetMibps -MinimumThroughputPerVolume $minimumThroughputPerVolume -LevelingAgressionPercent $levelingAgressionPercent -ThroughputLimitMetricAllowance $throughputLimitMetricAllowance)
-            $plannedManagedTargetThroughputMibps = [int](($finalData | Measure-Object -Property NewThroughputMibps -Sum).Sum)
-            $plannedPoolTargetThroughputMibps = [int]($plannedManagedTargetThroughputMibps + $excludedThroughputMibps)
-        }
+        Write-Output "Azure growth ceiling for this FSL pool: $($sizeTiB * 640) MiB/s."
     } else {
-        if ($plannedPoolTargetThroughputMibps -gt $poolThroughputBudgetMibps) {
-            $classicPoolTargetSizing = Get-AnfClassicPoolSizingForThroughput -Pool $anfPool -TargetPoolThroughputMibps $plannedPoolTargetThroughputMibps
-            $expandedManagedThroughputBudgetMibps = [int]($classicPoolTargetSizing.ThroughputMibps - $excludedThroughputMibps)
-            $finalData = @(Get-AnfSelfLevelingPlan -Volumes $volumeInputs -ManagedThroughputBudgetMibps $expandedManagedThroughputBudgetMibps -MinimumThroughputPerVolume $minimumThroughputPerVolume -LevelingAgressionPercent $levelingAgressionPercent -ThroughputLimitMetricAllowance $throughputLimitMetricAllowance)
-            $plannedManagedTargetThroughputMibps = [int](($finalData | Measure-Object -Property NewThroughputMibps -Sum).Sum)
-            $plannedPoolTargetThroughputMibps = [int]($plannedManagedTargetThroughputMibps + $excludedThroughputMibps)
+        Write-Output 'Published Azure growth ceiling: 2048 TiB per classic pool. Regional quota may impose a lower limit.'
+    }
+    if ((Test-AnfYes $scalePools) -and -not $needsManualConversion -and $telemetry.Complete) {
+        $growFor = @($busyWhileLimited | ForEach-Object VolumeId)
+        if ($mode -eq 'SelfLeveling') {
+            $growFor = @()
+            # Give a useful redistribution the next run before purchasing capacity.
+            $canRebalance = @($plan | Where-Object { $_.VolumeId -in $limited.VolumeId -and $_.NetChangeInThroughputMibps -ge 1 }).Count -gt 0 -and
+                ($plan | Measure-Object -Property NewThroughputMibps -Sum).Sum + $reserved -le $poolBudget
+            if ($limited.Count -eq $managed.Count -and -not $canRebalance) {
+                $growFor = @($limited | ForEach-Object VolumeId)
+            }
         }
+
+        $shrinkTelemetry = $null
+        if ($growFor.Count -eq 0 -and $limited.Count -eq 0) {
+            $history = Get-AnfPoolTelemetry -Volumes $volumes -Hours ($shrinkDays * 24) -EndTimeUtc $metricEnd
+            if ($history.Complete) {
+                $hadThrottling = @($history.Volume.Values | Where-Object { @($_.Limits.Values | Where-Object { $_ -gt 0 }).Count -gt 0 }).Count -gt 0
+                $peak = Get-AnfPercentile -Values @($history.PoolThroughput.Values) -Percentile 95
+                if (-not $hadThrottling -and $peak -lt $poolBudget * $shrinkPercent / 100) {
+                    $shrinkTelemetry = $history
+                }
+            }
+        }
+        $resize = Get-AnfResizeCandidate -Pool $anfPool -AllVolumes $volumes -Inputs $inputs -Budget $poolBudget -Reserved $reserved -GrowFor $growFor -ShrinkTelemetry $shrinkTelemetry
+        if ($resize) {
+            Write-Output "Pool resize planned: $poolBudget -> $($resize.Budget) MiB/s."
+            $plan = $resize.VolumePlan
+        }
+    } elseif (Test-AnfYes $scalePools) {
+        Write-Output 'Pool resize held pending complete telemetry and Manual QoS.'
     }
 
-    $currentManagedAllocatedThroughputMibps = [int][math]::Round([double](($finalData | Measure-Object -Property CurrentThroughputMibps -Sum).Sum), 0, [System.MidpointRounding]::AwayFromZero)
-    $unallocatedThroughputMibps = [int]($managedThroughputBudgetMibps - $currentManagedAllocatedThroughputMibps)
-    $unallocatedRow = [PSCustomObject]@{
-        ShortName = if ($unallocatedThroughputMibps -lt 0) { "overallocated" } else { "unallocated" }
-        VolumeId = ""
-        ThroughputLimitMetric = 0
-        CurrentThroughputMibps = $unallocatedThroughputMibps
-        CleanLastNFullDays = $true
-        Performant = ""
-        ThroughputToGiveUpMibps = [math]::Max(0, $unallocatedThroughputMibps)
-        MetricWeightPercentage = 0
-        NewThroughputMibps = 0
-        NetChangeInThroughputMibps = 0
-    }
-
-    $displayData = @($finalData + $unallocatedRow)
-    $displayData | Select-Object ShortName, ThroughputLimitMetric, Performant, CleanLastNFullDays, CurrentThroughputMibps, ThroughputToGiveUpMibps, MetricWeightPercentage, NewThroughputMibps, NetChangeInThroughputMibps | Format-Table -AutoSize
-
-    $poolThroughputDeltaMibps = $plannedPoolTargetThroughputMibps - $poolThroughputBudgetMibps
-    Write-Output "Planned managed target throughput: $plannedManagedTargetThroughputMibps MiB/s"
-    Write-Output "Planned pool throughput target including excluded reservations: $plannedPoolTargetThroughputMibps MiB/s (delta $poolThroughputDeltaMibps MiB/s)"
-    if ($isFlexibleServiceLevel) {
-        Write-Output "Planned FSL pool throughput target: $plannedPoolTargetThroughputMibps MiB/s (delta $poolThroughputDeltaMibps MiB/s)"
-    } elseif ($classicPoolTargetSizing) {
-        Write-Output "Planned classic pool capacity target: $($classicPoolTargetSizing.SizeTiB) TiB for $($classicPoolTargetSizing.ThroughputMibps) MiB/s at $($classicPoolTargetSizing.ThroughputPerTiB) MiB/s per TiB"
-    }
-
-    $updates = @($finalData | Where-Object { $_.NetChangeInThroughputMibps -ne 0 })
-    if ($updates.Count -eq 0 -and $poolThroughputDeltaMibps -eq 0) {
-        Write-Output "All managed volumes in pool '$anfPoolName' are already at the self-leveling throughput values."
+    if (($plan | Measure-Object -Property NewThroughputMibps -Sum).Sum + $reserved -gt $(if ($resize) { $resize.Budget } else { $poolBudget })) {
+        Write-Warning "The protected allocations do not fit in the planned pool budget. Holding changes for '$anfPoolName'."
         continue
     }
 
-    if (Test-AnfYes -Value $testMode) {
-        if ((-not $isFlexibleServiceLevel) -and $poolThroughputDeltaMibps -gt 0 -and $classicPoolTargetSizing) {
-            Write-Output "TEST MODE: Classic pool capacity would be increased to $($classicPoolTargetSizing.SizeTiB) TiB before volume throughput increases, raising available throughput to $($classicPoolTargetSizing.ThroughputMibps) MiB/s."
-        } elseif ($isFlexibleServiceLevel -and $poolThroughputDeltaMibps -gt 0) {
-            Write-Output "TEST MODE: FSL pool throughput would be increased to $plannedPoolTargetThroughputMibps MiB/s before volume updates."
-        } elseif ($isFlexibleServiceLevel -and $poolThroughputDeltaMibps -lt 0) {
-            Write-Output "TEST MODE: FSL pool throughput would be decreased to $plannedPoolTargetThroughputMibps MiB/s after volume updates. Decreases may be deferred by the 24-hour cooldown."
-        }
-        foreach ($row in $updates) {
-            Write-Output "TEST MODE: Volume '$($row.ShortName)' throughput would change from $($row.CurrentThroughputMibps) to $($row.NewThroughputMibps) MiB/s"
+    $plan | Format-Table ShortName, CurrentThroughputMibps, NewThroughputMibps, NetChangeInThroughputMibps
+    if (Test-AnfYes $testMode) {
+        if ($needsManualConversion) {
+            Write-Output "TEST MODE: Pool '$anfPoolName' would be converted to Manual QoS."
         }
         continue
     }
 
-    if ((-not $isFlexibleServiceLevel) -and $poolThroughputDeltaMibps -gt 0 -and $classicPoolTargetSizing) {
-        Write-Output "Increasing classic pool capacity before volume updates: $([math]::Round($anfPool.Size / $bytesPerTiB, 3)) -> $($classicPoolTargetSizing.SizeTiB) TiB"
-        Update-AnfPoolSize -PoolResourceId $anfPool.Id -TargetSizeBytes $classicPoolTargetSizing.SizeBytes
-        $anfPool = Wait-AnfPoolThroughputBudget -SubscriptionId $subscriptionId -ResourceGroupName $resourceGroupName -AccountName $anfAccountName -PoolName $anfPoolName -TargetPoolThroughputMibps $plannedPoolTargetThroughputMibps
-    } elseif ($isFlexibleServiceLevel -and $poolThroughputDeltaMibps -gt 0) {
-        Write-Output "Increasing FSL pool throughput before volume updates: $poolThroughputBudgetMibps -> $plannedPoolTargetThroughputMibps MiB/s"
-        Update-AnfFslPoolThroughput -PoolResourceId $anfPool.Id -TargetThroughputMibps $plannedPoolTargetThroughputMibps
-        $anfPool = Wait-AnfPoolThroughputBudget -SubscriptionId $subscriptionId -ResourceGroupName $resourceGroupName -AccountName $anfAccountName -PoolName $anfPoolName -TargetPoolThroughputMibps $plannedPoolTargetThroughputMibps
+    if ($needsManualConversion) {
+        Update-AnfPoolQosTypeManual -PoolResourceId $anfPool.Id
+        Write-Output 'Manual QoS conversion submitted. The next run will read the resulting volume allocations before updating throughput.'
+        continue
     }
 
-    foreach ($row in @($updates | Sort-Object -Property NetChangeInThroughputMibps, ShortName)) {
-        Write-Output "Updating volume '$($row.ShortName)' throughput from $($row.CurrentThroughputMibps) to $($row.NewThroughputMibps) MiB/s..."
+    $poolLookup = @{
+        SubscriptionId = $subscriptionId
+        ResourceGroupName = $resourceGroupName
+        AccountName = $anfAccountName
+        PoolName = $anfPoolName
+    }
+    if ($resize -and $resize.Budget -gt $poolBudget) {
+        Update-AnfPoolBudget -Pool $anfPool -Resize $resize
+        $anfPool = Wait-AnfPoolThroughputBudget @poolLookup -TargetPoolThroughputMibps $resize.Budget
+    }
+
+    foreach ($row in $plan | Where-Object { $_.NewThroughputMibps -ne $_.CurrentThroughputMibps } | Sort-Object NetChangeInThroughputMibps, ShortName) {
         Update-AnfVolumeThroughput -VolumeResourceId $row.VolumeId -TargetThroughputMibps $row.NewThroughputMibps
     }
 
-    if ($isFlexibleServiceLevel -and $poolThroughputDeltaMibps -lt 0) {
-        try {
-            Write-Output "Decreasing FSL pool throughput after volume updates: $poolThroughputBudgetMibps -> $plannedPoolTargetThroughputMibps MiB/s"
-            Update-AnfFslPoolThroughput -PoolResourceId $anfPool.Id -TargetThroughputMibps $plannedPoolTargetThroughputMibps
-        } catch {
-            Write-Warning "FSL pool throughput decrease was deferred. ANF can enforce a 24-hour cooldown after increases. Error: $($_.Exception.Message)"
+    if ($resize -and $resize.Budget -lt $poolBudget) {
+        $confirmed = @(Get-AnfVolumes @poolLookup)
+        $actual = @{}
+        foreach ($volume in $confirmed) {
+            $actual[$volume.Id] = $volume
         }
+        $unconfirmed = @($plan | Where-Object {
+            -not $actual.ContainsKey($_.VolumeId) -or $actual[$_.VolumeId].ThroughputMibps -ne $_.NewThroughputMibps -or
+                $actual[$_.VolumeId].Raw.properties.provisioningState -ne 'Succeeded'
+        })
+        if ($unconfirmed.Count -gt 0 -or $confirmed.Count -ne $volumes.Count -or
+            ($confirmed | Measure-Object -Property ThroughputMibps -Sum).Sum -gt $resize.Budget) {
+            Write-Warning 'Pool shrink deferred until Azure confirms the volume allocations.'
+            continue
+        }
+        try {
+            Update-AnfPoolBudget -Pool $anfPool -Resize $resize
+        } catch {
+            if ($isFlexibleServiceLevel -and $_.Exception.Message -match 'cool.?down|24.hour') {
+                Write-Warning 'FSL shrink deferred because Azure enforces a 24-hour cooldown after any throughput change.'
+                continue
+            }
+            throw
+        }
+        $null = Wait-AnfPoolThroughputBudget @poolLookup -TargetPoolThroughputMibps $resize.Budget
     }
-
-    Write-Output "Completed self-leveling updates for pool '$anfPoolName'."
 }
 catch {
-    Write-Error "Failed processing capacity pool '$($anfTarget.CapacityPoolResourceId)': $($_.Exception.Message)"
+    Write-Warning "Failed processing capacity pool '$($anfTarget.CapacityPoolResourceId)': $($_.Exception.Message)"
     $failedCapacityPools += [PSCustomObject]@{
         CapacityPoolResourceId = $anfTarget.CapacityPoolResourceId
         Error = $_.Exception.Message
@@ -1120,7 +1483,7 @@ catch {
 
 if ($failedCapacityPools.Count -gt 0) {
     Write-Error "One or more capacity pools failed: $($failedCapacityPools.CapacityPoolResourceId -join ', ')"
-    throw "ANF QoS Self Leveling failed for $($failedCapacityPools.Count) pool(s)."
+    throw "ANF QoS failed for $($failedCapacityPools.Count) pool(s)."
 }
 
-Write-Output "ANF QoS Self Leveling completed."
+Write-Output "ANF QoS completed."
