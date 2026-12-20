@@ -1,0 +1,8 @@
+// Filter to the controller VM in the portal before running.
+Event
+| where Source == "ANF.FSLogixBalancer" and EventID between (4201 .. 4213) or (Source == "ANF.FSLogixBalancer" and EventID == 5100)
+| extend Host=trim(" ",tostring(split(RenderedDescription,"|")[0]))
+| extend Incident=iff(EventID==5100,toint(extract(@"Cleared event (\d+)",1,RenderedDescription)),EventID)
+| summarize arg_max(TimeGenerated,*) by Computer,Host,Incident
+| where EventID != 5100
+| project TimeGenerated, Computer, Host, Incident, RenderedDescription

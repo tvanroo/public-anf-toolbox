@@ -1,0 +1,8 @@
+<Project>
+ <ItemGroup Condition="'$(MSBuildProjectName)' == 'Controller' Or ('$(MSBuildProjectName)' == 'Tests' And '$(OS)' == 'Windows_NT')">
+   <PackageReference Include="SQLitePCLRaw.bundle_winsqlite3" Version="2.1.11"/>
+ </ItemGroup>
+ <ItemGroup Condition="'$(MSBuildProjectName)' == 'Tests' And '$(OS)' != 'Windows_NT'">
+   <PackageReference Include="SQLitePCLRaw.bundle_sqlite3" Version="2.1.11"/>
+ </ItemGroup>
+</Project>

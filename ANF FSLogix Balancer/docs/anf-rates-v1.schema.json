@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StorageCosts ANF public regional rate card v1",
+  "description": "Apply the time, uniqueness, HTTP and decimal serialization checks in Pricing.md in addition to this schema.",
+  "$defs": {
+    "rate": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 1000,
+      "multipleOf": 0.000000000001
+    },
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,7})?Z$"
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "armRegionName",
+    "currency",
+    "source",
+    "observedAt",
+    "expiresAt",
+    "capacityUsdPerGiBHour",
+    "flexibleExtraUsdPerMiBsHour",
+    "flexibleIncludedMiBs",
+    "coverage"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "armRegionName": {
+      "type": "string",
+      "pattern": "^[a-z0-9]{1,64}$"
+    },
+    "currency": {
+      "const": "USD"
+    },
+    "source": {
+      "const": "azure-retail-prices"
+    },
+    "observedAt": {
+      "$ref": "#/$defs/utc"
+    },
+    "expiresAt": {
+      "$ref": "#/$defs/utc"
+    },
+    "capacityUsdPerGiBHour": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "standard",
+        "premium",
+        "ultra",
+        "flexible"
+      ],
+      "properties": {
+        "standard": {
+          "$ref": "#/$defs/rate"
+        },
+        "premium": {
+          "$ref": "#/$defs/rate"
+        },
+        "ultra": {
+          "$ref": "#/$defs/rate"
+        },
+        "flexible": {
+          "$ref": "#/$defs/rate"
+        }
+      }
+    },
+    "flexibleExtraUsdPerMiBsHour": {
+      "$ref": "#/$defs/rate"
+    },
+    "flexibleIncludedMiBs": {
+      "const": 128
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "coolAccess",
+        "doubleEncryption",
+        "negotiatedDiscounts"
+      ],
+      "properties": {
+        "coolAccess": {
+          "const": false
+        },
+        "doubleEncryption": {
+          "const": false
+        },
+        "negotiatedDiscounts": {
+          "const": false
+        }
+      }
+    }
+  }
+}

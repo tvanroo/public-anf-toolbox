@@ -1,0 +1,15 @@
+// Optional. Requires FSLogix host event collection and AVD diagnostics.
+// Confirm exact log names and filters on pilot builds. A time match is only a lead.
+let launches = WVDConnections
+| where TimeGenerated > ago(1h) and ConnectionType == "RAIL"
+| project Host=tolower(SessionHostName), Launch=TimeGenerated, CorrelationId;
+Event
+| where TimeGenerated > ago(1h)
+| where EventLog in~ ("Microsoft-FSLogix-Apps/Admin","Microsoft-FSLogix-Apps/Operational","FSLogix Apps/Admin","FSLogix Apps/Operational")
+| where EventLevel in (1,2,3)
+| where RenderedDescription has_any ("attach","temporary","VHD","VHDX")
+| project Host=tolower(Computer), Observed=TimeGenerated, EventID
+| join kind=inner launches on Host
+| where abs(datetime_diff('minute', Observed, Launch)) <= 3
+| summarize PossibleSessions=dcount(CorrelationId) by Host, EventID, bin(Observed, 5m)
+| extend Assessment="Possible RemoteApp attachment issue. Verify host logs before sign-out."

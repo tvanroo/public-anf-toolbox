@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+ <ItemGroup><ProjectReference Include="../Core/Core.csproj"/></ItemGroup>
+ <ItemGroup>
+   <Compile Include="../Controller/AdminClient.cs" Link="AdminClient.cs"/>
+   <Compile Include="../Controller/LabScope.cs" Link="LabScope.cs"/>
+   <Compile Include="../Controller/Azure.cs" Link="Azure.cs"/>
+   <Compile Include="../Controller/Arm.cs" Link="Arm.cs"/>
+ </ItemGroup>
+ <ItemGroup><None Include="../docs/eastus.example.json" Link="eastus.example.json" CopyToOutputDirectory="PreserveNewest"/></ItemGroup>
+ <ItemGroup><None Include="../monitor/controller.json" Link="controller.json" CopyToOutputDirectory="PreserveNewest"/></ItemGroup>
+</Project>

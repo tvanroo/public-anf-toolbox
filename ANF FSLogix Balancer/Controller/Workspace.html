@@ -1,0 +1,348 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>FSLogix Balancer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#16171b;font:15px/1.5 "Helvetica Neue",Arial,sans-serif;--blue:#002fa7;--line:#dedfe3;--grey:#575b65;--wash:#f7f7f8}
+button,input,select{font:inherit;color:inherit}button{background:white;border:1px solid #c8cad0;padding:10px 17px;cursor:pointer;font-weight:600;border-radius:5px;display:inline-flex;align-items:center;gap:10px;justify-content:center}
+button:hover{color:var(--blue);border-color:var(--blue)}button.main{background:var(--blue);color:white;border-color:var(--blue)}button.main:hover{background:#002483}button:disabled{opacity:.45;cursor:default}button.text{border:0;color:var(--blue);padding:8px 0;background:none}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #658cff;outline-offset:3px}
+header{height:68px;display:flex;align-items:center;gap:14px;padding:0 28px;border-bottom:1px solid var(--line);position:sticky;top:0;background:white;z-index:3}
+.logo{background:var(--blue);color:white;width:35px;height:35px;border-radius:9px;display:grid;place-items:center}.brand{font-size:20px;font-weight:700;letter-spacing:-.7px}
+svg{width:19px;height:19px;vertical-align:middle;flex-shrink:0}.logo svg{width:25px;height:25px}
+.host{margin-left:auto;color:var(--grey);display:flex;align-items:center;gap:8px}.status{border-left:1px solid var(--line);padding-left:18px;font-weight:600;color:var(--blue)}
+nav{position:fixed;top:68px;left:0;width:231px;background:var(--wash);height:calc(100vh - 68px);border-right:1px solid var(--line);padding:28px 15px;display:flex;flex-direction:column;overflow:auto;gap:4px}
+nav button{justify-content:start;text-align:left;border:0;background:none;padding:12px 13px;gap:13px;font-weight:500;white-space:nowrap}
+nav button:hover{background:white}nav button.current{background:#e5ebfc;color:var(--blue);font-weight:700}
+nav small{margin:24px 14px 6px}nav small:first-child{margin-top:0}
+small{font-size:11px;font-weight:700;letter-spacing:1.25px;color:var(--grey);text-transform:uppercase}
+.num{font-size:13px;font-variant-numeric:tabular-nums;border:1px solid #c7c9d1;border-radius:50%;width:26px;height:26px;display:grid;place-items:center}
+.current .num{background:var(--blue);color:white;border-color:var(--blue)}.foot{margin-top:auto;padding:30px 12px 0;color:var(--grey);font-size:13px}
+main{margin-left:231px;padding:35px clamp(26px,4.2vw,76px) 55px;max-width:1450px}h1,h2,h3,p{margin:0}h1{font-size:clamp(32px,3.3vw,51px);font-weight:600;letter-spacing:-1.7px;line-height:1.11;margin:13px 0}h2{font-size:21px;letter-spacing:-.55px;margin-bottom:6px}h3{font-size:16px;line-height:1.35}
+p{color:var(--grey);max-width:77ch}.lead{font-size:17px;max-width:72ch}.section{border-top:1px solid var(--line);padding:22px 0 0;margin:24px 0 0}
+.flex,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.spread{justify-content:space-between}.actions{margin:20px 0 0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:22px}
+.box{border:1px solid var(--line);border-radius:9px;padding:21px;min-width:0}.box p{margin:6px 0 14px}
+.number{font-variant-numeric:tabular-nums;font-size:52px;line-height:1;font-weight:600;color:var(--blue);letter-spacing:-2px}
+.route{display:grid;grid-template-columns:1fr 64px 1fr;align-items:stretch;margin:25px 0 0;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.route article{padding:24px;min-width:0}.route article:first-child{background:var(--wash)}.route h2{overflow-wrap:anywhere;margin:10px 0 4px}.route .flex{margin:20px 0 6px}
+.arrow{display:grid;place-items:center;color:var(--blue);background:linear-gradient(90deg,var(--wash) 50%,white 50%)}.arrow svg{width:46px;height:46px}
+.note,#notice{background:#eff3ff;color:#132e73;padding:15px 19px;border-left:3px solid var(--blue);margin-top:21px;white-space:pre-line;overflow-wrap:anywhere}
+#notice:empty{display:none}.metric{height:7px;width:100%;background:#e6e7eb;margin-top:9px}.metric div{background:var(--blue);height:100%}
+.line{display:flex;gap:14px;align-items:center;padding:15px 0;border-bottom:1px solid #e9eaed;overflow-wrap:anywhere}.line>div{flex:1;min-width:0}.line p,.caption{font-size:14px;color:var(--grey)}.line b{font-size:14px;color:var(--blue)}.line svg{color:var(--blue)}
+select,input[type=time],input[type=number]{display:block;border:1px solid #bbbfc9;background:white;border-radius:4px;padding:9px 11px;margin:6px 0;max-width:100%;width:100%}input[type=checkbox]{width:19px;height:19px;accent-color:var(--blue);flex-shrink:0}label{cursor:pointer}
+pre{font:14px/1.65 "Helvetica Neue",Arial,sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;margin:15px 0;padding:15px;background:var(--wash);max-height:360px;overflow:auto}
+#busy{display:none;position:fixed;bottom:25px;left:50%;background:#17191d;color:white;padding:13px 22px;border-radius:6px;z-index:5}body.wait #busy{display:block}body.wait main,body.wait nav{pointer-events:none;opacity:.65}#busy:before{content:'';display:inline-block;width:11px;height:11px;border:2px solid #aaa;border-right-color:white;border-radius:50%;animation:spin .75s infinite linear;margin-right:12px}@keyframes spin{to{transform:rotate(360deg)}}
+@media(max-width:1000px){nav{width:198px;padding:22px 9px}nav button{padding:11px 8px;font-size:14px;gap:9px}main{margin-left:198px;padding:25px}.route article{padding:15px}.route{grid-template-columns:1fr 42px 1fr}.host{font-size:13px}.number{font-size:40px}.route h2{font-size:18px}}
+
+input[type=text],textarea{display:block;width:100%;font:inherit;padding:10px 12px;margin:7px 0 12px;border:1px solid #bbbfc9;border-radius:4px}
+textarea{resize:vertical}.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-top:24px}.tabs button{font-size:14px;padding:7px 12px}
+.setting{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.setting p{font-size:14px}.setting:has(textarea){display:block}.section>p{margin-bottom:16px}
+.phase{padding:14px;font-weight:600}.phase.current{color:var(--blue);background:#e7edff}
+.bar{position:sticky;bottom:0;background:white;padding:14px 0;border-top:1px solid var(--line)}.bar .actions{margin:0}
+dialog{width:min(640px,90vw);border:0;border-top:5px solid var(--blue);padding:28px;box-shadow:0 14px 60px #1113}
+dialog::backdrop{background:#141a3059}dialog pre{max-height:48vh}dialog h2{font-size:26px}
+body:has(dialog[open]) #busy{display:none}details{margin-top:18px}summary{cursor:pointer;color:var(--blue);font-weight:600;margin-bottom:12px}
+#notice:not(:empty){position:sticky;bottom:0;background:#fff6db;padding:14px;overflow:auto;max-height:25vh;overflow-wrap:anywhere}
+</style></head>
+<body><header><div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M2 7h18l-5-5m7 15H4l5 5"/></svg></div><span class="brand">FSLogix Balancer</span><span id="host" class="host"></span><span class="status" id="mode"></span></header>
+<nav></nav><main><div id="page"></div><div id="notice" role="status"></div></main><div id="busy" role="status">Connecting to the controller</div>
+<dialog aria-labelledby="decision"><small>Review</small><h2 id="decision"></h2><pre></pre><form method="dialog" class="actions"><button value="no" autofocus>Cancel</button><button class="main" value="yes">Confirm</button></form></dialog><script>
+const $=s=>document.querySelector(s),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const paths={arrow:'M3 12h17m-7-7 7 7-7 7',refresh:'M19 6a9 9 0 1 0 2 10M19 2v6h-6',tick:'M4 12l5 5L20 6',circle:'M12 3a9 9 0 1 0 .01 0M12 8v5m0 3v.2',vol:'M3 5h18v6H3zM3 14h18v6H3zM6 8h1m-1 9h1',activity:'M2 12h5l3-8 4 16 3-8h5',host:'M3 4h18v13H3zM8 21h8m-4-4v4',settings:'M2 7h6m4 0h10M2 17h10m4 0h6M8 4h4v6H8zM12 14h4v6h-4z',home:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'};
+const icon=n=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="'+paths[n]+'"/></svg>';
+let s,step=0,checks=null,report='',busy=false,selected=[],finish=0,initial=true;
+const names=['Overview','Choose locations','Check access','Set rules','Review & start','Track progress','Inventory','Host delivery','Advanced settings','Monitoring','Setup'];
+const btn=(title,action,kind='',ic='')=>'<button class="'+kind+'" data-action="'+action+'">'+esc(title)+(ic?icon(ic):'')+'</button>';
+const next=(title,i)=>btn(title,'go'+i,'main','arrow');
+const line=(title,text,right='',ic='')=>'<div class="line">'+(ic?icon(ic):'')+'<div><h3>'+esc(title)+'</h3><p>'+esc(text)+'</p></div>'+right+'</div>';
+const box=(name,copy,action)=>'<article class="box"><h2>'+esc(name)+'</h2><p>'+esc(copy)+'</p>'+action+'</article>';
+const heading=(title,copy)=>'<div class="flex spread"><small>'+(step>0&&step<=5?'Step '+step+' of 5':'ANF / '+esc(names[step]))+'</small>'+btn('Refresh','read','text','refresh')+'</div><h1>'+esc(title)+'</h1><p class="lead">'+esc(copy)+'</p>';
+const actions=(...b)=>'<div class="actions">'+b.join('')+'</div>',note=x=>'<div class="note">'+esc(x)+'</div>',pre=x=>'<pre>'+esc(x)+'</pre>';
+const field=(name,copy,control)=>'<label class="line">'+control+'<div><h3>'+esc(name)+'</h3><p>'+esc(copy)+'</p></div></label>';
+const toggle=(id,v)=>'<input type="checkbox" id="'+id+'" '+(v?'checked':'')+'>';
+const select=(id,title,list,index)=>'<label>'+esc(title)+'<select id="'+id+'">'+list.map((x,i)=>'<option value="'+i+'" '+(i===index?'selected':'')+'>'+esc(x)+'</option>').join('')+'</select></label>';
+const short=p=>p.split('\\').pop(),source=p=>s.sources.some(q=>q.toLowerCase()===p.toLowerCase()),measures=()=>s.Inventory.split(/\r?\n/).map(r=>r.split(' | ')).filter(r=>r[0].startsWith('\\\\')&&r[2]?.endsWith(' profiles'));
+const endings=['Keep empty paths for review','Remove cleared paths and stop','Remove cleared paths and keep balancing'];
+const times=['Scheduled windows only','Opportunistic · any time','Prefer scheduled, allow any time','Prefer opportunistic, allow any time'];
+const originals=['Remove after verification','Keep for a limited time','Keep for review'];
+
+const val=id=>$('#'+id)?.value?.trim()||'', picks=name=>Array.from(document.querySelectorAll('.'+name+':checked'),x=>x.value);
+const input=(id,label,v='',hint='')=>'<label>'+esc(label)+'<input type="text" id="'+id+'" value="'+esc(v)+'" placeholder="'+esc(hint)+'"></label>';
+const section=(title,copy,body)=>'<section class="section"><h2>'+esc(title)+'</h2><p>'+esc(copy)+'</p>'+body+'</section>';
+const leaf=id=>id.split('/').pop(), options=(id,label,list,value)=>'<label>'+esc(label)+'<select id="'+id+'">'+list.map(([v,l])=>'<option value="'+esc(v)+'" '+(value===v?'selected':'')+'>'+esc(l)+'</option>').join('')+'</select></label>';
+let first,account='',catalog,groupName='',shares,certs,spn='',kit='',logs='',monitor,operator=false,target='',agent=false,group='',test,book=false,patch={},category=2;
+function ask(title,impact,yes,done){
+ const d=$('dialog');d.querySelector('h2').textContent=title;d.querySelector('pre').textContent=impact;
+ d.querySelector('.main').textContent=yes;d.returnValue='';d.onclose=()=>done(d.returnValue==='yes');d.showModal();
+}
+function onboard(data){
+ first=data.result;groupName=first.identity?.Machine?.split('/')[4]||'';
+ const a=first.identity, ready=first.domain&&a&&!a.NeedsIdentity&&!a.Missing.length;
+ $('#host').textContent=data.host;$('#mode').textContent='First run';
+ $('nav').innerHTML='<small>Setup</small>'+['Connect this VM','Install service','Select resources','Verify access'].map((n,i)=>'<div class="phase '+(i===(ready?1:0)?'current':'')+'">'+(i+1)+'  '+n+'</div>').join('');
+ $('#page').innerHTML=heading('Set up your controller','We checked this VM and its access to Azure. The Windows service will keep discovering resources after you sign out.')+
+ line('Domain connection',first.domain||'Domain unavailable','',first.domain?'tick':'circle')+
+ line('Azure managed identity',ready?'Read access verified':a?.Missing?.join(', ')||'Access needs verification',ready?'':btn('Sign in & repair','firstRepair','main'),ready?'tick':'circle')+
+ (first.problem?note(first.problem):'')+
+ section('Windows service account','Use a domain account with access to your profile shares. For a managed service account, include the final $. Windows prompts for a password only when needed.',
+ input('account','Account',account,'CONTOSO\\svc-balancer')+note('Installation starts 24 hours of observation. Storage changes and host updates stay off until separate approval.')+
+ actions(ready?btn('Review installation','install','main','arrow'):'',btn('Check again','read')));
+}
+const values=k=>s.fields?.find(f=>f.key===k)?.value||[];
+function choices(items,kind,selected=[]){
+ return items.map(v=>field(leaf(v),v,'<input type="checkbox" class="'+kind+'" value="'+esc(v)+'" '+(selected.includes(v)?'checked':'')+'>')).join('');
+}
+function setupPage(){
+ let html=heading('Connect your storage','Discover resources visible to this VM. Select the pools that store profiles and the host pools that use them.')+
+ line('Controller installed',s.host+' · '+s.Mode,btn('Verify access','checks'),'tick');
+ if(!s.locked||s.sources.length)return html+note('Guided setup replaces the discovery draft. Keep your existing rules by editing resource scope in Advanced settings.')+actions(btn('Edit scope','scope','main'),next('Host delivery',7));
+ if(shares)return html+section('Confirm profile locations','Keep the SMB shares used for FSLogix. Clear a path to exclude that volume. Saving replaces the draft with conservative discovery defaults.',
+ shares.map((v,i)=>v.Smb?input('root'+i,v.Token,v.Root||'','\\\\server.domain\\'+v.Token):line(v.Token,'Excluded because SMB is unavailable')).join('')+
+ actions(btn('Change selection','backPools'),btn('Review discovery draft','scopeSave','main')));
+ html+=section('Find pools','Leave blank to search the subscription. Searches add to the list so you can select across resource groups.',input('group','Resource group',groupName)+actions(btn('Find resources','catalog','main')));
+ if(catalog)html+=section('Capacity pools','ANF volumes in these pools will be checked.',choices(catalog.Pools,'pool',values('Pools'))||note('No capacity pools returned.'))+
+ section('AVD host pools','The controller reads session state for these hosts.',choices(catalog.Hosts,'hostpool',values('HostPools'))||note('No host pools returned.'))+
+ actions(btn('Find SMB paths','shares','main','arrow'))+'<details><summary>Discovery details</summary>'+pre(catalog.Checks.join('\n'))+'</details>';
+ return html;
+}
+function delivery(){
+ const available=(s.discovered||[]).filter(h=>!s.Computers.some(c=>c.toLowerCase().endsWith('\\'+h.toLowerCase()+'$')));
+ return heading('Deliver the search order','Prepare a signed policy for Group Policy or Intune. Start with an audit to compare existing VHDLocations without changing sign-ins.')+
+ section('1   Approve computers','Only listed computer accounts can request the order.',line('Approved',s.Computers.join(', ')||'None',btn('Edit list','scope','text'))+
+ (available.length?choices(available,'machine')+actions(btn('Add selected computers','hostSave')):''))+
+ section('2   Secure the connection','HTTPS protects the order in transit. Kerberos authenticates the computer and controller.',
+ (s.endpoint?line('Controller address',s.endpoint,'','tick'):certs?options('thumb','Certificate for '+certs.dns,[['','Generate a one-year pilot certificate'],...certs.items.map(c=>[c.Thumbprint,c.Subject+' · '+c.Thumbprint])],'')+actions(btn('Prepare HTTPS','endpoint','main')):actions(btn('Find certificates','certificates')))+
+ actions(btn('Check Kerberos','spn'),spn?btn('Review registration','spnRepair'):'')+(spn?pre(spn):''))+
+ section('3   Export host policy','Apply the exported package to your chosen hosts. Live delivery allows registry updates after activation. Hosts keep their current list if the controller is unreachable.',
+ (s.endpoint&&s.Computers.length?actions(btn('Export audit kit','auditKit','main'),s.published?btn('Export live kit','liveKit'):note('Live export becomes available after publication.')):note('Approve a computer and configure HTTPS to enable export.'))+
+ (kit?pre(kit)+actions(btn('Open folder','openKit'),btn('Package for Intune','wrap')):''))+
+ section('4   Verify host reports','A matching report confirms that the helper reached this controller.',line('Live delivery',s.fresh?'Current reports received':'Waiting for matching reports',btn('Refresh','read'))+pre(s.Probes||'No audit reports yet.')+actions(next('Check access',2)));
+}
+const hints={AllowPaidGrowth:'Permit growth within the configured spending limits. Growth can increase your Azure bill.',MaxTotalTiB:'Combined capacity limit across pools in tebibytes.',MaxFlexibleMiBs:'Combined throughput limit for Flexible pools in MiB/s.',ReductionDelayHours:'Wait this long before reducing an allocation.',Preset:'Conservative requires more evidence before changing the order.',BatchSize:'Maximum profiles prepared together.',KeepOriginalDays:'Used only for time-limited retention.',EnableStorageWrites:'Allows all automatic storage modules to make changes after approval.',Placement:'Automatic publishes the signed search order to hosts.',ReportGraceMinutes:'Age in minutes before a host report becomes stale.',TotalProfiles:'Default profile target per volume.',PeakConcurrent:'Target simultaneous profiles per volume.',Customize:'Override the sensitivity preset with the history and timing values below.',GapPoints:'Difference in pressure scores required before reordering.',Reviews:'Consecutive checks needed before changing priority.',HoldDays:'Minimum days between order changes.',HistoryDays:'Lookback period for pressure measurements.',Percentile:'Use this percentile of past readings to reduce the influence of brief spikes.',BatchSnapshots:'Capture offline originals before each batch. Snapshots consume storage.',PrepareOutsideWindow:'Copies may be staged early. The switch still follows your schedule.',SkipDates:'One excluded date per line, YYYY-MM-DD.',StartBeforeRetirementApproval:'Both pools may incur charges while retirement is pending.',CreatePools:'Allow additional billable pools within the configured limits.',OptimizePools:'Compare eligible tiers using relative regional prices.',BalanceProfiles:'Copy and switch offline containers when the plan permits.',SnapshotDays:'Retention for snapshots created by the balancer.',TimeZone:'Windows time zone used for recurring windows.',CopyMiBs:'Copy throughput limit in MiB/s.',StageHours:'Lifetime of a staged copy in hours.'};
+function setting(f){
+ let v=patch[f.key]??f.value,attr=' data-key="'+esc(f.key)+'"',label=f.label.replace(/Mi Bs/g,'MiB/s'),hint=f.help||hints[f.key]||'';
+ if(f.type==='Boolean')return field(label,hint,'<input type="checkbox"'+attr+(v?' checked':'')+'>');
+ let control=f.choices?'<select'+attr+'>'+f.choices.map((c,i)=>'<option value="'+i+'" '+(v===i?'selected':'')+'>'+esc((f.key==='Schedule'?times[i]:f.key==='AfterSwitch'?originals[i]:null)||c.replace(/([a-z])([A-Z])/g,'$1 $2'))+'</option>').join('')+'</select>':
+ f.type==='DayOfWeek[]'?'<div class="flex">'+['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((d,i)=>'<label><input type="checkbox" class="week" '+attr+' value="'+i+'" '+(v.includes(i)?'checked':'')+'>'+d+'</label>').join('')+'</div>':
+ Array.isArray(v)?'<textarea rows="3"'+attr+'>'+esc(v.join('\n'))+'</textarea>':'<input type="'+(typeof v==='number'?'number':'text')+'"'+attr+' value="'+esc(v)+'">';
+ return '<div class="setting"><div><h3>'+esc(label)+'</h3><p>'+esc(hint)+'</p></div>'+control.replace(/<(input|select|textarea)/g,'<$1 aria-label="'+esc(label)+'"')+'</div>';
+}
+function settings(){
+ const groups=['Execution','Scope','Placement','Scaling','Profile copies','Pool costs'];
+ const intro=['These controls affect every automatic module.','Use full Azure IDs. Enter one item per line.','Set profile targets and how often the search order can change.','Automatic growth can increase costs. Set absolute ceilings before approval. Flexible pool throughput can change independently.','Set sign-in protection, copy windows and what happens to the original after verification.','Choose eligible destinations. Flexible pools stay in place. Creating a pool can increase costs before retirement.'];
+ return heading('Advanced settings','Changes stay here until you review and save a draft. Each new revision needs approval.')+
+ '<div class="tabs">'+groups.map((g,i)=>btn(g,'cat'+i,i===category?'main':'')).join('')+'</div>'+
+ section(groups[category],intro[category],(s.fields||[]).filter(f=>parseInt(f.group)===category).map(setting).join(''))+
+ '<div class="bar">'+actions(btn('Review changes','settingsSave','main'),btn('Reset edits','reset'),next('Review plan',4))+'</div>';
+}
+
+function monitoring(){
+ let html=heading('Monitor controller events','Windows records activity locally. Connect Azure Monitor to search across events, view a workbook and route alerts.')+
+ line('Application log','ANF.FSLogixBalancer',btn('Read events','events'))+
+ (logs?pre(logs):'')+actions(btn('Open Event Viewer','eventViewer'),btn('Export diagnostics','diagnostics'))+
+ section('Connect Azure Monitor','We look for workspaces, the monitoring agent and alert groups in this VM’s resource group. Sign in if the VM lacks access.',
+ actions(btn('Use VM identity','monitorFind',operator?'':'main'),btn('Sign in with Microsoft','operator',operator?'main':'')));
+ if(!monitor)return html;
+ const m=monitor,newName=leaf(m.vm.NewWorkspace);
+ html+=section('Choose a destination',m.vm.Region+' · '+(operator?'Signed-in administrator':'VM identity'),
+ options('target','Log Analytics workspace',[...m.workspaces.map(w=>[w,leaf(w)]),['','Create '+newName],['other','Use another workspace']],target)+
+ '<div id="custom" '+(target==='other'?'':'hidden')+'>'+input('customId','Full resource ID | region',m.custom||'')+'</div>'+
+ field('Install Azure Monitor Agent',m.agent?'An agent is already present. Leave off to keep it in place.':'An agent is required to send Windows events.',toggle('agent',agent))+
+ input('alert','Alert action group (optional)',group,'Full resource ID').replace('id="alert"','id="alert" list="groups"')+'<datalist id="groups">'+m.groups.map(g=>'<option value="'+esc(g)+'">'+esc(leaf(g))+'</option>').join('')+'</datalist>'+
+ note('Deployment adds a collection rule, association and workbook. Choosing an action group enables four alerts. Ingestion and alerts may incur charges.')+
+ actions(btn('Review deployment','monitorDeploy','main'),btn('Export template','monitorExport'),book?btn('Open workbook','monitorWorkbook'):''))+
+ section('Verify delivery','We write event 1002 with a unique ID and look for the same event in Log Analytics.',
+ (test?line(test.verified?'Delivery verified':'Delivery unconfirmed',test.detail,'',test.verified?'tick':'circle')+pre(test.workspace+'\n'+test.marker):'')+
+ actions(btn('Send test event','monitorTest'),test?btn('Check again','monitorVerify','main'):''));
+ return html;
+}
+function checkScreens(){
+ let ok=true, count=0;
+ for(const i of [7,8,9,10]){
+  step=i;render();
+  ok=ok&&document.documentElement.scrollWidth<=innerWidth&&!!$('#page h1');
+  if(i===8)ok=ok&&!!$('[data-key="TotalProfiles"]');
+  count++;
+ }
+ step=0;render();return [count,document.querySelectorAll('nav button').length,ok];
+}
+function adminPage(){return ({7:delivery,8:settings,9:monitoring,10:setupPage})[step]()}
+function enter(i){
+ step=i;dirty=false;patch={};report='';$('#notice').textContent='';selected=s.sources;finish=s.Finish??0;render();scrollTo(0,0);
+ if(i===7&&!s.endpoint&&!certs)call('certificates');
+ if(i===9&&!monitor)call('monitorFind',{operator:false});
+ if(i===10&&!catalog&&s.locked&&!s.sources.length)call('catalog',{group:groupName});
+}
+document.addEventListener('input',e=>{
+ const x=e.target,k=x.dataset.key;
+ if(k){
+  const f=s.fields.find(y=>y.key===k);
+  const v=f.type==='DayOfWeek[]'?picks('week').map(Number):x.type==='checkbox'?x.checked:x.tagName==='TEXTAREA'?x.value.split(/\r?\n/).map(y=>y.trim()).filter(Boolean):typeof f.value==='number'?(x.value===''?null:Number(x.value)):x.value;
+  if(JSON.stringify(v)===JSON.stringify(f.value))delete patch[k];else patch[k]=v;
+  dirty=Object.keys(patch).length>0;
+ }
+ if(x.id==='target'){$('#custom').hidden=x.value!=='other';target=x.value}
+ if(x.id==='account')account=x.value;
+ if(x.id==='agent')agent=x.checked;
+ if(x.id==='alert')group=x.value.trim();
+ if(x.id==='customId')monitor.custom=x.value.trim();
+});
+function adminClick(a){
+ if(a.startsWith('cat')){category=+a.slice(3);render();scrollTo(0,0);return true}
+ if(a==='settingsSave'){call(a,{changes:patch});return true}
+ if(a==='reset'){patch={};dirty=false;render();return true}
+ if(a==='install'){call(a,{account:val('account')});return true}
+ if(a==='catalog'){groupName=val('group');call(a,{group:groupName});return true}
+ if(a==='shares'){call(a,{pools:picks('pool'),hosts:picks('hostpool')});return true}
+ if(a==='backPools'){shares=null;render();return true}
+ if(a==='scopeSave'){call(a,{roots:shares.map((_,i)=>val('root'+i))});return true}
+ if(a==='hostSave'){call(a,{hosts:picks('machine')});return true}
+ if(a==='endpoint'){call(a,{thumb:val('thumb')});return true}
+ if(['auditKit','liveKit'].includes(a)){call('exportKit',{live:a==='liveKit'});return true}
+ if(a==='source-save'||a==='source-remove'){call(a,{path:val('unc')});return true}
+ if(a==='operator'||a==='monitorFind'){operator=a==='operator';monitor=null;render();call('monitorFind',{operator});return true}
+ if(a.startsWith('monitor')&&a!=='monitorWorkbook'){
+  const workspace=target==='other'?val('customId'):target;
+  if(target==='other'&&!workspace){$('#customId').focus();return true}
+  call(a,{operator,workspace,agent,group});return true
+ }
+ return false;
+}
+function adminResult(a,r){
+ if(a==='catalog'){catalog=r;shares=null}
+ if(a==='shares')shares=r;
+ if(a==='scopeSave'){shares=null;step=7;if(!s.endpoint)setTimeout(()=>call('certificates'),100)}
+ if(a==='certificates')certs=r;
+ if(a==='exportKit')kit=r;
+ if(a==='spn'||a==='spnRepair'){step=7;spn=r}
+ if(a==='events')logs=r;
+ if(a==='monitorFind'&&r?.vm){monitor=r;target=r.workspaces[0]||'';agent=!r.agent}
+ if(['monitorDeploy','monitorVerify','monitorTest'].includes(a)){
+  test=r;if(r.deployed){book=true;if(!target){target=r.workspace+' | '+monitor.vm.Region;monitor.workspaces.push(target)}monitor.agent=agent||monitor.agent;agent=false}
+ }
+ if(a==='settingsSave'||a==='reset')patch={};
+ if(['source-save','source-remove','clearDraft'].includes(a))report=r.Detail;
+ if(typeof r==='string'&&!['events','spn','spnRepair'].includes(a))$('#notice').textContent=r;
+ if(r?.deployed)$('#notice').textContent='Azure confirmed deployment. '+r.detail;
+}
+
+
+function render(){
+ const rows=measures(),src=rows.filter(r=>source(r[0])),count=src.reduce((a,r)=>a+parseInt(r[2]),0);
+ const migrating=s.sources.length>0,active=s.Mode==='Active',locked=s.locked;
+ const saved=s.Status.includes('Plan accepted'),ready=s.Placement===2&&s.EnableStorageWrites&&s.BalanceProfiles&&s.ExternalProtectionConfirmed;
+ const order=s.Order.split('Proposed order').pop().split(/\r?\n/).filter(l=>l.startsWith('\\\\')),dest=order.filter(p=>!source(p));
+ const title=migrating?'Move profiles off '+s.sources.map(short).join(', '):'Balance your profile locations';
+ const summary=migrating?'Keep existing profiles available during preparation. Switch them only while sign-ins are protected.':'Choose where new profiles land, or move existing profiles off a share you want to retire.';
+ const route='<div class="route"><article><small>Selected source'+(s.sources.length>1?'s':'')+'</small><h2>'+esc(s.sources.map(short).join(', '))+'</h2><div class="flex"><strong class="number">'+(src.length===s.sources.length?count:'—')+'</strong> profiles remaining</div><p>Last in the search order</p></article><div class="arrow">'+icon('arrow')+'</div><article><small>First destination in plan</small><h2>'+esc(dest[0]?short(dest[0]):'Waiting for inventory')+'</h2><div class="flex"><strong class="number">'+dest.length+'</strong> possible destinations</div><p>Each copy needs available capacity.</p></article></div>';
+ $('#host').innerHTML=icon('host')+esc(s.host);$('#mode').textContent=locked?'Discovery locked':s.Mode;
+ $('nav').innerHTML=names.map((n,i)=>(i===1?'<small>Workflow</small>':i===6?'<small>Manage</small>':'')+'<button class="'+(step===i?'current':'')+'" data-action="go'+i+'">'+(i>0&&i<6?'<span class="num">'+i+'</span>':icon(({0:'home',6:'vol',7:'host',8:'settings',9:'activity',10:'tick'})[i]))+esc(n)+'</button>').join('')+'<div class="foot">Version 1.3.0<br>Plan '+esc(s.Version.slice(0,8))+'</div>';
+ let html='';
+ if(step===0){
+ html=heading(title,summary)+(migrating?route:'<div class="grid">'+box('Ongoing balancing','Prioritize less busy shares for new profiles. Moving existing profiles is optional.',next('Plan balancing',2))+box('Migrate profiles','Choose shares to empty. The remaining locations receive the profiles.',next('Choose sources',1))+'</div>');
+ const target=active?5:!checks?2:ready?4:3;
+ html+='<section class="section"><small>Next action</small><h2>'+esc(active?'Check host delivery and progress':!checks?'Verify access before changing anything':ready?'Review your saved revision':'Choose when profiles can move')+'</h2><p>'+esc(active?'Watch for matching host receipts and verified copies.':!checks?'Check Azure, storage permissions and host visibility. Sign-in is only needed to repair missing access.':'Your saved revision stays inactive until you approve it.')+'</p>'+actions(active?next('Track progress',5):!checks?btn('Run access checks','checks','main','arrow'):next(names[target],target),migrating?btn('Edit locations','go1'):btn('View inventory','go6'))+'</section>';
+ html+='<section class="section">'+line('Profile copies',s.EnableStorageWrites&&s.BalanceProfiles?'Configured. Activation and safety checks still apply.':'Off. Your profiles stay in place.',btn('Edit rules','go3','text'))+line('Host policy',s.published?'Published revision '+s.published:'No live order published. Hosts keep their existing list.',btn('View delivery','go7','text'))+'</section>';
+ }else if(step===1){
+ html=heading('Which shares should be emptied?','Select sources only. Unselected managed shares stay eligible to receive profiles. The app keeps selected shares searchable until migration finishes.');
+ html+=s.known.map((p,i)=>field(short(p),p+'   ·   '+(rows.find(r=>r[0]===p)?.[2]||'Count available in preview'),toggle('path'+i,selected.includes(p)))).join('');
+ html+=actions(btn('Read host locations','sources'),migrating?btn('Clear migration rules','clearDraft'):'')+'<details><summary>Manage another SMB share</summary>'+input('unc','Trusted network path')+actions(btn('Check & register','source-save'),btn('Remove registration','source-remove'))+'</details>';
+ html+='<section class="section">'+select('finish','After all profiles have moved',endings,finish)+'<p>Removing a path updates the search list after two protected empty scans. Retained originals delay removal. The share itself stays intact.</p></section>';
+ html+=actions(btn('Preview selected shares','preview'),btn('Save migration draft','migration','main'),next('Check access',2))+(report?pre(report):'');
+ }else if(step===2){
+ html=heading('Check access','The controller uses its Azure identity to read resources and its Windows service account to access profile shares.');
+ if(!checks)html+=actions(btn('Run access checks','checks','main'));
+ else{
+ const a=checks.identity,missing=a.NeedsIdentity||a.Missing.length>0;
+ html+='<section class="section">'+line('Azure identity',short(a.Machine)+' · '+a.Passed.length+' scopes verified',missing?btn('Sign in & repair','repair','main'):'<b>Verified</b>',missing?'circle':'tick');
+ if(missing)html+=note(a.NeedsIdentity?'The VM identity needs verification. Sign in to check it and enable it if missing.':'Missing read access\n'+a.Missing.join('\n'));
+ html+=checks.readiness.map(t=>{const alert=/Review|Check audit|Select an AVD/.test(t);return line(t.split('  ')[0],t.split('  ').slice(1).join('  '),alert?btn('Review','access','text'):'',alert?'circle':'tick')}).join('')+'</section>';
+ html+=actions(btn('Run again','checks'),btn('Domain & file access','access'),next('Set rules',3));
+ }
+ if(migrating)html+=actions(btn('Prepare private folders','folders'),btn('Verify folders','preview'))+(report?pre(report):'');
+ if(locked)html+=note('Discovery lock prevents live changes. Production controls restart the service and keep approval separate.')+actions(btn('Review production controls','unlock'));
+ }else if(step===3){
+ html=heading('Set the operating rules','Saving updates the draft. Changes require a new approval. Choose automatic ordering to send the signed list to approved hosts.');
+ html+=field('Publish the location order','FSLogix searches this list at sign-in. Existing sessions keep their mounted profile.',toggle('automatic',s.Placement===2));
+ html+=field('Move existing profiles','Stage copies privately, verify contents and permissions, then switch during protected access.',toggle('copies',s.BalanceProfiles));
+ html+='<div class="grid">'+select('preset','Sensitivity',['Conservative','Standard','Responsive'],s.Preset)+select('schedule','When to switch',times,s.Schedule)+'</div>';
+ html+='<section id="window"><div class="flex">'+['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((d,i)=>'<label>'+toggle('d'+i,s.Days.includes(i))+d+'</label>').join('')+'</div><div class="grid"><label>Start ('+esc(s.TimeZone)+')<input id="start" type="time" value="'+esc(s.LocalStart)+'"></label><label>End<input id="end" type="time" value="'+esc(s.LocalEnd)+'"></label></div></section>';
+ html+='<div class="grid"><label>Profiles per batch<input id="batch" type="number" min="1" max="50" value="'+s.BatchSize+'"></label><div>Original profiles<h3>'+esc(s.AfterSwitch===1?'Keep for '+s.KeepOriginalDays+' days':originals[s.AfterSwitch])+'</h3>'+btn('Edit retention','advanced','text')+'</div></div>';
+ html+=field('I have protected direct sign-ins','AVD drain mode does not block direct RDP. Keep other access routes protected through the switch.',toggle('protected',s.ExternalProtectionConfirmed));
+ html+=field('Allow storage writes after approval','Applies to all automatic modules. '+scaling(),toggle('writes',s.EnableStorageWrites));
+ html+=actions(btn('Save rules & review','rules','main'),btn('Advanced settings','advanced'));
+ }else if(step===4){
+ html=heading('Review before starting',active?'Automation is active. Pause to stop new work at the next safe boundary.':'Approval applies to this saved revision. Check the changes below before allowing the controller to run.');
+ html+=line('Search order',s.Placement===2?'Publish to '+s.Computers.length+' approved computers':'Recommendations only',btn('Edit','go3','text'));
+ html+=line('Profile copies',s.BalanceProfiles&&s.EnableStorageWrites?times[s.Schedule]+' · '+s.BatchSize+' per batch':'Off')+line('Azure resources',scaling());
+ if(migrating)html+=line('Completion',endings[s.Finish??0])+line('Original profiles',s.AfterSwitch===1?'Keep for '+s.KeepOriginalDays+' days':originals[s.AfterSwitch]);
+ html+='<section class="section"><h2>Proposed search order</h2>'+order.map((p,i)=>line((i+1)+'. '+short(p),p,'<b>'+(source(p)?'Source':'Destination')+'</b>')).join('')+'</section>';
+ if(locked)html+=note('This installation is locked to discovery.')+actions(btn('Review production controls','unlock'));
+ else if(active)html+=actions(next('Track progress',5),btn('Pause','pause'));
+ else if(migrating&&!ready)html+=note('Copies need automatic ordering, sign-in protection and storage writes. Review the rules first.')+actions(next('Set rules',3));
+ else html+=note((saved?'Approved. ':'Waiting for approval. ')+(new Date(s.deadline)>new Date()?'Observation ends '+new Date(s.deadline).toLocaleString()+'. Ending early starts an approved plan immediately.':'An approved plan can start immediately.'))+actions(btn('Scan now','scan'),saved&&s.Mode!=='Paused'?btn('End observation & start','end','main'):btn('Approve saved plan','accept','main'));
+ }else if(step===5){
+ html=heading('Track progress','A verified copy has passed content and permission checks. Keep sign-ins protected until the hosts confirm the final order.');
+ if(migrating)html+=route+actions(btn('Check remaining profiles','preview','main'),btn('Review plan','go4'))+(report?pre(report):'');
+ html+=line('Controller',s.Mode,active?btn('Pause automation','pause'):next('Review plan',4))+pre(s.Status)+'<h2>Recent activity</h2>'+pre(s.Activity);
+ }else if(step===6){
+ html=heading('Profile inventory','The highest percentage shows which limit each volume is closest to reaching. GiB measures storage and MiB/s measures throughput.');
+ html+=actions(btn('Scan now','scan','main'),btn('Refresh','read'));
+ html+=rows.map(r=>line(short(r[0]),r.slice(2,5).join(' · '),'<div><b>'+esc(r[1])+'</b><div class="metric"><div style="width:'+Math.min(parseInt(r[1].match(/\d+/)?.[0]||0),100)+'%"></div></div></div>')).join('')+'<details class="section"><summary>Full resource details</summary>'+pre(s.Inventory)+'</details>';
+ }else html=adminPage();
+ if(step===5&&s.offer)html+=section('Pending pool change',s.offer,actions(btn('Review change','approve'),btn('Cancel pool plan','abandon')));
+ if(step===5)html+=actions(btn('View event history','go9'));
+ if(step===0&&!s.paths.length)html=heading('Connect your resources','Choose capacity pools and host pools before creating your first plan.')+actions(next('Start setup',10));
+ $('#page').innerHTML=html;
+ if(step===3){const sync=()=>$('#window').hidden=$('#schedule').value==='1';$('#schedule').onchange=sync;sync()}
+}
+function scaling(){return 'Capacity '+['off','recommendations only','automatic'][s.Capacity]+', throughput '+['off','recommendations only','automatic'][s.Throughput]+', pool optimization '+(s.OptimizePools?'on':'off')+'.'}
+function call(action,data={}){
+ if(busy)return;
+ busy=true;document.body.classList.add('wait');$('#notice').textContent='';
+ $('main').inert=$('nav').inert=true;
+ $('#busy').textContent=({install:'Waiting for Windows credentials and installation',firstRepair:'Checking Azure permissions',catalog:'Discovering capacity and host pools',shares:'Checking sessions and SMB paths',monitorDeploy:'Deploying monitoring and checking delivery',monitorFind:'Discovering Azure Monitor resources',endpoint:'Setting up HTTPS and restarting the service',checks:'Checking Azure and file access',repair:'Waiting for Microsoft sign-in and Azure verification',preview:'Inspecting the selected shares',read:'Reading the controller'})[action]||'Waiting for the controller';
+ window.chrome.webview.postMessage({action,...data});
+}
+let dirty=false;
+document.addEventListener('change',event=>{if(step===1&&event.target.id!=='unc'||step===3)dirty=true});
+document.addEventListener('click',e=>{
+ let a=e.target.closest('button')?.dataset.action;if(!a||busy)return;
+ if(a==='advanced'||a==='scope'){category=a==='scope'?1:e.target.textContent.includes('retention')?4:2;a='go8'}
+ if(a==='access')a='spn';
+ if(step===8&&(a.startsWith('cat')||a==='settingsSave')){adminClick(a);return}
+ if(step===1){selected=s.known.filter((p,i)=>$('#path'+i).checked);finish=+$('#finish').value}
+ if(dirty&&!['preview','rules','migration','sources'].includes(a)){
+  const button=e.target.closest('button');ask('Discard unsaved changes?','The saved plan stays unchanged.','Discard',ok=>{if(ok){patch={};dirty=false;button.click()}});return}
+ if(a.startsWith('go')){enter(+a.slice(2));return}
+ if(adminClick(a))return;
+ if(a==='rules'){
+ const checked=id=>$('#'+id).checked;
+ call(a,{automatic:checked('automatic'),copies:checked('copies'),protected:checked('protected'),writes:checked('writes'),batch:+$('#batch').value,preset:+$('#preset').value,schedule:+$('#schedule').value,days:[0,1,2,3,4,5,6].filter(i=>checked('d'+i)),start:$('#start').value,end:$('#end').value});return}
+ if(['migration','preview','folders'].includes(a)){call(a,{selected:step===1?selected:s.sources,finish:step===1?finish:s.Finish??0});return}
+ call(a);
+});
+window.chrome.webview.addEventListener('message',e=>{
+ if(e.data.review){ask(e.data.review.title,e.data.review.impact,e.data.review.title,approval=>window.chrome.webview.postMessage({approval}));return}
+ if($('dialog').open)$('dialog').close();
+ $('main').inert=$('nav').inert=false;busy=false;document.body.classList.remove('wait');
+ if(e.data.error){$('#notice').textContent=e.data.error;$('#notice').scrollIntoView({block:'nearest'});if(!s&&!first)$('#page').innerHTML=btn('Retry connection','read');return}
+ if(e.data.first){onboard(e.data);return}
+ const prev=s;s=e.data;const a=s.action;
+ if(prev&&prev.Version!==s.Version){checks=null;report='';kit='';patch={}}
+ if(!['sources','preview'].includes(a)){selected=s.sources;finish=s.Finish??0;dirty=false}
+ else if(prev)s.known=[...new Set([...prev.known,...s.known])];
+ if(a==='checks'||a==='repair'){step=2;checks=s.result}
+ if(a==='migration'){step=2;report=s.result.Detail}
+ if(a==='preview'||a==='folders')report=s.result.Detail;
+ if(a==='rules'||a==='accept')step=4;
+ if(a==='end'||a==='pause'||s.Mode==='Active'&&a==='accept')step=5;
+ adminResult(a,s.result);
+ if(a==='install'){first=null;initial=false;enter(10);return}
+ render();
+ if(a==='scan')$('#notice').textContent='Scan requested. Refresh to see the latest inventory.';
+ if(['monitorVerify','monitorTest','monitorDeploy'].includes(a))$('#page section:last-child')?.scrollIntoView();else if(a==='preview'||a==='folders')$('#page pre')?.scrollIntoView({block:'center'});else scrollTo(0,0);
+ if(initial){initial=false;window.chrome.webview.postMessage({action:'rendered'})}
+});
+call('read');
+</script></body></html>

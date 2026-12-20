@@ -18,6 +18,12 @@ Most mutating scripts default to test or preview mode and require an explicit op
 
 ## ANF FSLogix Balancer
 
+[![Download signed pilot EXE for Windows x64](ANF%20FSLogix%20Balancer/images/download-pilot.svg)](https://github.com/tvanroo/public-anf-toolbox/releases/download/anf-fslogix-balancer-v1.3.0-pilot/AnfBalancer.exe)
+
+**Windows x64 · Pilot prerelease · For isolated testing only**
+
+[Release notes](https://github.com/tvanroo/public-anf-toolbox/releases/tag/anf-fslogix-balancer-v1.3.0-pilot) · [SHA-256 checksum](https://github.com/tvanroo/public-anf-toolbox/releases/download/anf-fslogix-balancer-v1.3.0-pilot/AnfBalancer.exe.sha256) · [Tagged source](https://github.com/tvanroo/public-anf-toolbox/tree/anf-fslogix-balancer-v1.3.0-pilot/ANF%20FSLogix%20Balancer)
+
 **[Administrator guide and support](ANF%20FSLogix%20Balancer/README.md)** · [Illustrated walkthrough](https://www.vanroojen.com/products/anf-fslogix-balancer.html) · [Report a pilot issue](https://github.com/tvanroo/public-anf-toolbox/issues/new?template=fslogix-balancer.yml)
 
 The Windows pilot helps Azure Virtual Desktop administrators compare profile counts, capacity and throughput across Azure NetApp Files shares. Start in discovery mode, verify the search order on a test host, then review protected profile moves or scaling separately.

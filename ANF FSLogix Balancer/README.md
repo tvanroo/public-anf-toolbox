@@ -1,13 +1,17 @@
 # ANF FSLogix Balancer
 
-**Administrator guide · Windows pilot · 1.3.0**
+[![Download signed pilot EXE for Windows x64](images/download-pilot.svg)](https://github.com/tvanroo/public-anf-toolbox/releases/download/anf-fslogix-balancer-v1.3.0-pilot/AnfBalancer.exe)
+
+**Windows x64 · Pilot prerelease · For isolated testing only**
+
+[Release notes](https://github.com/tvanroo/public-anf-toolbox/releases/tag/anf-fslogix-balancer-v1.3.0-pilot) · [SHA-256 checksum](https://github.com/tvanroo/public-anf-toolbox/releases/download/anf-fslogix-balancer-v1.3.0-pilot/AnfBalancer.exe.sha256) · [Tagged source](https://github.com/tvanroo/public-anf-toolbox/tree/anf-fslogix-balancer-v1.3.0-pilot/ANF%20FSLogix%20Balancer)
 
 Manage the order in which FSLogix searches SMB shares, move offline profiles away from a retiring share, and plan Azure NetApp Files capacity and throughput changes. One domain-joined Azure VM runs the controller. Administrators use the local Windows console. Session hosts receive the approved order through a signed helper.
 
 [Illustrated product guide](https://www.vanroojen.com/products/anf-fslogix-balancer.html) · [Installation](#install-and-check-discovery) · [Host delivery](#verify-host-delivery) · [Migration](#empty-a-share) · [Troubleshooting](#troubleshooting) · [Report an issue](#request-support)
 
 > [!IMPORTANT]
-> Use disposable profiles and isolated storage for evaluation. This is an independent pilot. Microsoft and NetApp do not endorse or support it. The controller includes real write operations. Keep discovery locked for your first assessment. The public guide does not imply general availability of the signed installer.
+> Use disposable profiles and isolated storage for evaluation. This is an independent pilot. Microsoft and NetApp do not endorse or support it. The controller includes real write operations. Keep discovery locked for your first assessment. Live profile switching, recovery and scaling still require end-to-end validation.
 
 ![Example migration plan with a source and proposed destination](images/overview.png)
 
@@ -48,9 +52,10 @@ flowchart LR
 ## Install and check discovery
 
 1. Use a dedicated, domain-joined Azure Windows VM with a desktop, working domain DNS and time synchronization. Check SMB connectivity to each share on TCP 445 and Azure API access. Review Accelerated Networking before timing transfers.
-2. With an authorized pilot package, verify the publisher and signature before launch. Stop if the signature or expected publisher differs.
+2. Download the pilot EXE above. Compare its SHA-256 with the release checksum and verify the publisher and signature before launch. Stop if the signature or expected publisher differs.
 
    ```powershell
+   Get-FileHash -Algorithm SHA256 -LiteralPath .\AnfBalancer.exe
    $sig = Get-AuthenticodeSignature -LiteralPath .\AnfBalancer.exe
    $sig.Status
    $sig.SignerCertificate.Subject
@@ -141,6 +146,21 @@ Get-WinEvent -FilterHashtable @{
 | Two copies or unexpected temporary profile | Check the exact SID, paths and host logs. | Pause. Preserve both versions and changes. Investigate under controlled access before choosing a recovery copy. |
 | No Azure test result | Check the local event, agent, rule association, workspace, query rights and ingestion delay. | Recheck the same marker before redeploying. |
 | A switch was interrupted | Review controller events and both private and published locations. | Keep access protected. Preserve source, destination and journal. Do not manually rename or delete staged files. |
+
+## Inspect and build the source
+
+[Controller and console](Controller/) · [Decision logic](Core/) · [Session host helper](Host/) · [Deployment scripts](deploy/) · [Monitoring templates](monitor/) · [Tests](Tests/)
+
+Use the .NET 10 SDK from this directory. The console and helper target Windows. The synthetic tests can also run on macOS or Linux.
+
+```sh
+dotnet build Balancer.slnx -c Release
+dotnet run --project Tests -c Release --no-build
+```
+
+A development build exercises the code. For the guided Windows pilot, download the signed release above. [Build.ps1](deploy/Build.ps1) describes Windows packaging and signing with SignTool. The public source excludes signing credentials and private lab infrastructure. The pilot EXE was signed before the source was imported into this public tag. Its embedded commit identifier reflects the earlier development checkout.
+
+For rollout testing, see the [console walkthrough](docs/Workflow.md), [host and monitoring guide](docs/Connections.md), [migration safeguards](docs/Drain.md), [storage and recovery notes](docs/Storage.md) and [two-host validation checklist](docs/Pilot.md). Standalone PowerShell deployment examples assume a separate build output folder. The pilot EXE embeds the guided installer and host export tools.
 
 ## Request support
 

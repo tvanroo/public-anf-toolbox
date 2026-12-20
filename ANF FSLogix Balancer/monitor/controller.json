@@ -1,0 +1,265 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.44.1.10279",
+      "templateHash": "5926065445343846021"
+    }
+  },
+  "parameters": {
+    "vmName": {
+      "type": "string",
+      "metadata": {
+        "description": "Deploy to the resource group containing the controller VM."
+      }
+    },
+    "vmRegion": {
+      "type": "string"
+    },
+    "workspaceId": {
+      "type": "string"
+    },
+    "workspaceRegion": {
+      "type": "string"
+    },
+    "actionGroupIds": {
+      "type": "array",
+      "defaultValue": []
+    },
+    "installAgent": {
+      "type": "bool",
+      "defaultValue": false
+    },
+    "collectEvents": {
+      "type": "bool",
+      "defaultValue": true
+    },
+    "enableAlerts": {
+      "type": "bool",
+      "defaultValue": false
+    },
+    "prefix": {
+      "type": "string",
+      "defaultValue": "anf-balancer"
+    },
+    "createWorkspace": {
+      "type": "bool",
+      "defaultValue": false
+    },
+    "includeWorkbook": {
+      "type": "bool",
+      "defaultValue": true
+    }
+  },
+  "variables": {
+    "copy": [
+      {
+        "name": "sections",
+        "count": "[length(variables('panels'))]",
+        "input": {
+          "type": 3,
+          "name": "[variables('panels')[copyIndex('sections')].title]",
+          "content": {
+            "version": "KqlItem/1.0",
+            "title": "[variables('panels')[copyIndex('sections')].title]",
+            "query": "[format('{0} | where {1} | top 250 by TimeGenerated desc | project TimeGenerated, Computer, EventID, EventLevelName, RenderedDescription', variables('source'), variables('panels')[copyIndex('sections')].filter)]",
+            "timeContext": {
+              "durationMs": 86400000
+            },
+            "queryType": 0,
+            "resourceType": "microsoft.operationalinsights/workspaces",
+            "crossComponentResources": [
+              "[parameters('workspaceId')]"
+            ]
+          }
+        }
+      }
+    ],
+    "source": "[format('Event | where _ResourceId =~ \"{0}\" and Source == \"ANF.FSLogixBalancer\"', resourceId('Microsoft.Compute/virtualMachines', parameters('vmName')))]",
+    "alerts": [
+      {
+        "name": "controller-silent",
+        "query": "[format('{0} | where EventID == 1000 | summarize samples=count() | where samples == 0', variables('source'))]"
+      },
+      {
+        "name": "agent-silent",
+        "query": "[format('Heartbeat | where _ResourceId =~ \"{0}\" and Category == \"Azure Monitor Agent\" | summarize samples=count() | where samples == 0', resourceId('Microsoft.Compute/virtualMachines', parameters('vmName')))]"
+      },
+      {
+        "name": "sync-warning",
+        "query": "[format('{0} | where (EventID between (4201 .. 4213)) or (EventID == 1000 and toint(extract(\"SyncIssues=([0-9]+)\", 1, RenderedDescription)) > 0)', variables('source'))]"
+      },
+      {
+        "name": "operation-fault",
+        "query": "[format('{0} | where (EventID between (2000 .. 4999) and EventID !between (4201 .. 4213) and EventLevel in (1,2,3)) or (EventID == 1000 and toint(extract(\"OtherIssues=([0-9]+)\", 1, RenderedDescription)) > 0)', variables('source'))]"
+      }
+    ],
+    "panels": [
+      {
+        "title": "Latest heartbeat and test events",
+        "filter": "EventID in (1000,1002)"
+      },
+      {
+        "title": "Warnings, errors and recoveries",
+        "filter": "EventLevel in (1,2,3) or EventID == 5100"
+      },
+      {
+        "title": "Administrator changes, placement, storage and host evidence",
+        "filter": "EventID !in (1000,1002)"
+      }
+    ]
+  },
+  "resources": [
+    {
+      "condition": "[parameters('createWorkspace')]",
+      "type": "Microsoft.OperationalInsights/workspaces",
+      "apiVersion": "2023-09-01",
+      "name": "[last(split(parameters('workspaceId'), '/'))]",
+      "location": "[parameters('workspaceRegion')]",
+      "properties": {
+        "sku": {
+          "name": "PerGB2018"
+        },
+        "retentionInDays": 30
+      }
+    },
+    {
+      "condition": "[parameters('installAgent')]",
+      "type": "Microsoft.Compute/virtualMachines/extensions",
+      "apiVersion": "2024-07-01",
+      "name": "[format('{0}/{1}', parameters('vmName'), 'AzureMonitorWindowsAgent')]",
+      "location": "[parameters('vmRegion')]",
+      "properties": {
+        "publisher": "Microsoft.Azure.Monitor",
+        "type": "AzureMonitorWindowsAgent",
+        "typeHandlerVersion": "1.0",
+        "enableAutomaticUpgrade": true,
+        "autoUpgradeMinorVersion": true
+      }
+    },
+    {
+      "condition": "[parameters('collectEvents')]",
+      "type": "Microsoft.Insights/dataCollectionRules",
+      "apiVersion": "2023-03-11",
+      "name": "[format('{0}-events', parameters('prefix'))]",
+      "location": "[parameters('workspaceRegion')]",
+      "kind": "Windows",
+      "properties": {
+        "dataSources": {
+          "windowsEventLogs": [
+            {
+              "name": "controller",
+              "streams": [
+                "Microsoft-Event"
+              ],
+              "xPathQueries": [
+                "Application!*[System[Provider[@Name='ANF.FSLogixBalancer']]]"
+              ]
+            }
+          ]
+        },
+        "destinations": {
+          "logAnalytics": [
+            {
+              "name": "workspace",
+              "workspaceResourceId": "[parameters('workspaceId')]"
+            }
+          ]
+        },
+        "dataFlows": [
+          {
+            "streams": [
+              "Microsoft-Event"
+            ],
+            "destinations": [
+              "workspace"
+            ]
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', last(split(parameters('workspaceId'), '/')))]"
+      ]
+    },
+    {
+      "condition": "[parameters('collectEvents')]",
+      "type": "Microsoft.Insights/dataCollectionRuleAssociations",
+      "apiVersion": "2023-03-11",
+      "scope": "[resourceId('Microsoft.Compute/virtualMachines', parameters('vmName'))]",
+      "name": "[format('{0}-link', parameters('prefix'))]",
+      "properties": {
+        "dataCollectionRuleId": "[resourceId('Microsoft.Insights/dataCollectionRules', format('{0}-events', parameters('prefix')))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/dataCollectionRules', format('{0}-events', parameters('prefix')))]"
+      ]
+    },
+    {
+      "copy": {
+        "name": "alert",
+        "count": "[length(variables('alerts'))]"
+      },
+      "condition": "[parameters('enableAlerts')]",
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-12-01",
+      "name": "[format('{0}-{1}', parameters('prefix'), variables('alerts')[copyIndex()].name)]",
+      "location": "[parameters('workspaceRegion')]",
+      "kind": "LogAlert",
+      "properties": {
+        "enabled": true,
+        "severity": 2,
+        "scopes": [
+          "[parameters('workspaceId')]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT30M",
+        "autoMitigate": true,
+        "criteria": {
+          "allOf": [
+            {
+              "query": "[variables('alerts')[copyIndex()].query]",
+              "timeAggregation": "Count",
+              "operator": "GreaterThan",
+              "threshold": 0,
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              }
+            }
+          ]
+        },
+        "actions": {
+          "actionGroups": "[parameters('actionGroupIds')]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', last(split(parameters('workspaceId'), '/')))]"
+      ]
+    },
+    {
+      "condition": "[parameters('includeWorkbook')]",
+      "type": "Microsoft.Insights/workbooks",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceId('Microsoft.Compute/virtualMachines', parameters('vmName')), parameters('prefix'), 'operations')]",
+      "location": "[parameters('workspaceRegion')]",
+      "kind": "shared",
+      "properties": {
+        "category": "workbook",
+        "displayName": "[format('FSLogix Balancer - {0}', parameters('vmName'))]",
+        "sourceId": "[parameters('workspaceId')]",
+        "serializedData": "[string(createObject('version', 'Notebook/1.0', 'items', variables('sections'), 'isLocked', false(), 'fallbackResourceIds', createArray(parameters('workspaceId'))))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', last(split(parameters('workspaceId'), '/')))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "workbookId": {
+      "type": "string",
+      "value": "[if(parameters('includeWorkbook'), resourceId('Microsoft.Insights/workbooks', guid(resourceId('Microsoft.Compute/virtualMachines', parameters('vmName')), parameters('prefix'), 'operations')), '')]"
+    }
+  }
+}

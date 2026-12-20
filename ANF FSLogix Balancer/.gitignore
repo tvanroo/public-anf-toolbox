@@ -1,0 +1,10 @@
+bin/
+obj/
+out/
+TestResults/
+*.db*
+*.user
+*.pfx
+*.cer
+*.intunewin
+*.snk

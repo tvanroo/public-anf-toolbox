@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="Core/Core.csproj"/>
+  <Project Path="Controller/Controller.csproj"/>
+  <Project Path="Host/Host.csproj"/>
+  <Project Path="Tests/Tests.csproj"/>
+</Solution>
