@@ -1,0 +1,44 @@
+name: ANF FSLogix Balancer
+description: Report a reproducible pilot issue or ask a configuration question.
+title: "[FSLogix Balancer] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Remove names, IDs, network paths and private information.
+        Never post credentials, keys, profiles or raw diagnostics. Report security issues privately.
+        [Troubleshooting guide](https://github.com/tvanroo/public-anf-toolbox/tree/main/ANF%20FSLogix%20Balancer#troubleshooting)
+  - type: input
+    id: build
+    attributes:
+      label: Balancer version and platform
+      description: Include Windows and FSLogix versions where available.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Workflow
+      options:
+        - Installation and access
+        - Discovery or inventory
+        - Host delivery
+        - Placement and balancing
+        - Migration and recovery
+        - Scaling or pool optimization
+        - Monitoring
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: What happened?
+      description: Include controller mode, last successful step, reproduction steps, expected and actual behavior, and whether profiles or resources changed.
+    validations:
+      required: true
+  - type: textarea
+    id: events
+    attributes:
+      label: Sanitized evidence
+      description: Include UTC time, event IDs and redacted error messages only.

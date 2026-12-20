@@ -16,6 +16,21 @@ By using any content from this repository, you acknowledge that you do so at you
 
 Most mutating scripts default to test or preview mode and require an explicit opt-in before changing Azure resources or source files. Review each script folder's README for the exact `$testMode`, `$previewOnly`, `$overwriteOutput`, `-DryRun`, or `-DeleteSourceAfterVerifiedCopy` behavior before running.
 
+## ANF FSLogix Balancer
+
+**[Administrator guide and support](ANF%20FSLogix%20Balancer/README.md)** · [Illustrated walkthrough](https://www.vanroojen.com/products/anf-fslogix-balancer.html) · [Report a pilot issue](https://github.com/tvanroo/public-anf-toolbox/issues/new?template=fslogix-balancer.yml)
+
+The Windows pilot helps Azure Virtual Desktop administrators compare profile counts, capacity and throughput across Azure NetApp Files shares. Start in discovery mode, verify the search order on a test host, then review protected profile moves or scaling separately.
+
+| I need to… | Start here |
+| --- | --- |
+| Check identity, networking and file permissions | [Architecture and permissions](ANF%20FSLogix%20Balancer/README.md#architecture-and-permissions) |
+| Run a read-only pilot | [Installation and discovery](ANF%20FSLogix%20Balancer/README.md#install-and-check-discovery) |
+| Understand priority and sensitivity | [Placement model](ANF%20FSLogix%20Balancer/README.md#how-placement-works) |
+| Test Group Policy or Intune delivery | [Host verification](ANF%20FSLogix%20Balancer/README.md#verify-host-delivery) |
+| Retire a profile location | [Migration procedure](ANF%20FSLogix%20Balancer/README.md#empty-a-share) |
+| Investigate a failed check or interrupted copy | [Troubleshooting](ANF%20FSLogix%20Balancer/README.md#troubleshooting) |
+
 # Index of Resources
 
 - [Awesome Azure NetApp Files (ANF) - A curated list of Azure NetApp Files Resources](https://github.com/ANFTechTeam/awesome-anf)
