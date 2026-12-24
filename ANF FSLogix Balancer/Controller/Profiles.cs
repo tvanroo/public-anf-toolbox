@@ -117,8 +117,11 @@ sealed class Profiles(Journal db, Azure azure, Action<int, string, string> log)
                 item = item with { StageId = Identity(item.Stage) };
                 Save(item);
                 await Copy(copyPath, item.Stage, o.CopyMiBs, ct);
+                // robocopy /DCOPY:DAT copies the source directory CreationTime onto item.Stage.
+                // Re-record StageId after Copy so Recover/Move/RemoveOwned validate the copied identity.
+                item = item with { StageId = Identity(item.Stage) };
                 using var copy = Proof.Open(item.Stage, ct);
-                Check(copy.Digest == item.Digest && Matches(item.Source, item.SourceId) && active());
+                Check(copy.Digest == item.Digest && Matches(item.Source, item.SourceId) && Matches(item.Stage, item.StageId) && active());
                 Save(item with { State = BalanceState.Staged });
                 log(1300, "Balance", "Verified private copy " + id);
                 available -= proof.Bytes;

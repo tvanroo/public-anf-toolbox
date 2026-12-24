@@ -36,6 +36,25 @@ static class LabChecks
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
         }
     }
+    sealed class MetricsFake : HttpMessageHandler
+    {
+        public int Calls;
+        public bool ReturnEmptyTimeseries;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Calls++;
+            var ts = DateTimeOffset.UtcNow.AddMinutes(-5).ToString("O");
+            string Ts(string name, string val) => ReturnEmptyTimeseries && name == "ReadThroughput"
+                ? "{\"name\":{\"value\":\"" + name + "\"},\"timeseries\":[]}"
+                : "{\"name\":{\"value\":\"" + name + "\"},\"timeseries\":[{\"data\":[{\"timeStamp\":\"" + ts + "\",\"average\":" + val + "}]}]}";
+            var json = "{\"value\":[" +
+                Ts("ReadThroughput", "1048576") + "," +
+                Ts("WriteThroughput", "1048576") + "," +
+                Ts("VolumeLogicalSize", "1073741824") + "," +
+                Ts("VolumeConsumedSizePercentage", "2") + "]}";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
+        }
+    }
     public static async Task Run(Action<bool,string> check)
     {
         var fake = new Fake();
@@ -60,5 +79,17 @@ static class LabChecks
         fake.Denied = true;
         try { await az.Review([Pool],[Host],default); throw new Exception("Missing permissions ignored"); }
         catch (HttpRequestException e) { check(e.StatusCode == HttpStatusCode.Forbidden,"Denied session read blocks draft"); }
+        var mf = new MetricsFake();
+        using var maz = new Azure(mf);
+        var volId = Pool + "/volumes/young";
+        var (used, hist) = await maz.Metrics(volId, 50, 28, 0, "synthetic", default);
+        int firstCalls = mf.Calls;
+        check(used >= 1 && hist.Length == 1 && firstCalls == 4, "Young volume initial 28d backfill uses 4 bounded queries");
+        mf.Calls = 0;
+        _ = await maz.Metrics(volId, 50, 28, 0, "synthetic", default);
+        check(mf.Calls == 1, "Young volume skips repeated 28d backfill on subsequent scans");
+        mf.ReturnEmptyTimeseries = true;
+        try { await maz.Metrics(volId, 50, 28, 0, "synthetic", default); throw new Exception("Expected stale metrics"); }
+        catch (InvalidDataException) { check(true, "Empty timeseries handled without ArgumentOutOfRangeException"); }
     }
 }

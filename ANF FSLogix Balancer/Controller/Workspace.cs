@@ -16,7 +16,7 @@ sealed partial class Workspace : Form
         check=test;
         operatorAzure.UseOperator();
         Disposed+=(_,_)=>operatorAzure.Dispose();
-        Text=$"ANF FSLogix Balancer    •    {Environment.MachineName}    •    v1.3.0";
+        Text=$"ANF FSLogix Balancer    •    {Environment.MachineName}    •    v1.3.1";
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         StartPosition=FormStartPosition.CenterScreen;
         MinimumSize=new Size(820,600);
