@@ -55,16 +55,30 @@ sealed partial class Connections
         if(!$uri -or $uri.Scheme -ne 'https' -or $uri.IsDefaultPort -or $uri.Host -ne [Net.Dns]::GetHostEntry($env:COMPUTERNAME).HostName){throw 'Prepare HTTPS on a dedicated port first'}
         $spn="HTTP/$($uri.Host):$($uri.Port)"
         $sid=([System.Security.Principal.NTAccount]$account).Translate([System.Security.Principal.SecurityIdentifier])
-        $entry=[ADSI]"LDAP://<SID=$($sid.Value)>"
-        $entry.RefreshCache(@('servicePrincipalName'))
         $tool=Join-Path $env:SystemRoot 'System32\setspn.exe'
-        if($entry.Properties['servicePrincipalName'] -contains $spn){"Registered $spn on $account";exit 0}
+        $domain=(Get-CimInstance Win32_ComputerSystem).Domain
+        $spns=@()
+        $entry=$null
+        try {
+            $entry=[ADSI]"LDAP://$domain/<SID=$($sid.Value)>"
+            $entry.RefreshCache(@('servicePrincipalName'))
+            $spns=@($entry.Properties['servicePrincipalName'])
+        } catch {
+            $entry=$null
+            $spns=@(& $tool -L $account 2>$null | ForEach-Object { $_.Trim() } | Where-Object { $_ -like 'HTTP/*' })
+        }
+        if($spns -contains $spn){"Registered $spn on $account";exit 0}
         "Review registration of $spn for $account."
         if($repair){
             & $tool -S $spn $account
             if($LASTEXITCODE){throw 'Registration failed. Check duplicates and delegated permission.'}
-            $entry.RefreshCache(@('servicePrincipalName'))
-            if($entry.Properties['servicePrincipalName'] -notcontains $spn){throw 'Recheck after replication'}
+            if($entry){
+                $entry.RefreshCache(@('servicePrincipalName'))
+                if($entry.Properties['servicePrincipalName'] -notcontains $spn){throw 'Recheck after replication'}
+            } else {
+                $check=@(& $tool -L $account 2>$null | ForEach-Object { $_.Trim() })
+                if($check -notcontains $spn){throw 'Recheck after replication'}
+            }
         }
         & $tool -F -Q $spn
         if($LASTEXITCODE -ne 0){"Confirm ownership with a directory administrator before registration."}

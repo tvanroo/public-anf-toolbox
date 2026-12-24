@@ -20,6 +20,7 @@ internal sealed partial class Azure : IDisposable
     internal Azure(HttpMessageHandler transport) => http = new(transport) { Timeout = TimeSpan.FromSeconds(30) };
     readonly ConcurrentDictionary<string, string> users = new(StringComparer.OrdinalIgnoreCase);
     readonly ConcurrentDictionary<string, Dictionary<DateOnly, Sample>> history = new(StringComparer.OrdinalIgnoreCase);
+    readonly ConcurrentDictionary<string, DateOnly> backfilled = new(StringComparer.OrdinalIgnoreCase);
     public void Dispose() { http.Dispose(); pricing.Dispose(); }
 
     static string Text(JsonNode? p, string field) => p?[field]?.ToString() ?? "";
@@ -58,12 +59,13 @@ internal sealed partial class Azure : IDisposable
         return list;
     }
 
-    async Task<(double, Sample[])> Metrics(string id, double quotaGiB, int days, int? concurrent, string token, CancellationToken ct)
+    internal async Task<(double, Sample[])> Metrics(string id, double quotaGiB, int days, int? concurrent, string token, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
         var today = DateOnly.FromDateTime(now.UtcDateTime);
         var cache = history.GetOrAdd(id, _ => new());
-        var start = cache.Count == 0 || cache.Keys.Min() > today.AddDays(1 - days) ? now.AddDays(-days) : now.AddHours(-1);
+        var needBackfill = cache.Count == 0 || (cache.Keys.Min() > today.AddDays(1 - days) && (!backfilled.TryGetValue(id, out var lastBackfill) || lastBackfill < today));
+        var start = needBackfill ? now.AddDays(-days) : now.AddHours(-1);
         var end = now;
         double used = -1;
         DateTimeOffset latest = DateTimeOffset.MinValue;
@@ -76,31 +78,41 @@ internal sealed partial class Azure : IDisposable
             var data = await Get(Arm + id + "/providers/Microsoft.Insights/metrics?api-version=2023-10-01&timespan=" + span +
                 "&interval=PT5M&aggregation=Average&metricnames=VolumeLogicalSize,VolumeConsumedSizePercentage,ReadThroughput,WriteThroughput", token, ct);
             var samples = new Dictionary<string, Dictionary<DateTimeOffset, double>>();
-            foreach (var m in data["value"]!.AsArray())
+            foreach (var m in data["value"]?.AsArray() ?? [])
             {
-                var dict = samples[Text(m!["name"], "value")] = new();
-                foreach (var pt in m["timeseries"]![0]!["data"]!.AsArray())
+                var dict = samples[Text(m?["name"], "value")] = new();
+                var ts = m?["timeseries"]?.AsArray();
+                if (ts == null || ts.Count == 0) continue;
+                var pts = ts[0]?["data"]?.AsArray();
+                if (pts == null) continue;
+                foreach (var pt in pts)
                 {
                     var a = Num(pt, "average");
                     if (a >= 0) dict[DateTimeOffset.Parse(Text(pt, "timeStamp"), CultureInfo.InvariantCulture)] = a;
                 }
             }
-            foreach (var (time, read) in samples["ReadThroughput"])
+            if (samples.TryGetValue("ReadThroughput", out var reads) &&
+                samples.TryGetValue("WriteThroughput", out var writes) &&
+                samples.TryGetValue("VolumeLogicalSize", out var sizes) &&
+                samples.TryGetValue("VolumeConsumedSizePercentage", out var pcts))
             {
-                if (!samples["WriteThroughput"].TryGetValue(time, out var write) ||
-                   !samples["VolumeLogicalSize"].TryGetValue(time, out var bytes)) continue;
-                if (!samples["VolumeConsumedSizePercentage"].TryGetValue(time, out var pct)) continue;
-                if (time > latest) { latest = time; used = Math.Max(bytes / (1L << 30), quotaGiB * pct / 100); }
-                var day = DateOnly.FromDateTime(time.UtcDateTime);
-                var previous = updates.GetValueOrDefault(day) ?? cache.GetValueOrDefault(day);
-                var con = day == today && concurrent.HasValue ? Math.Max(previous?.Concurrent ?? 0, concurrent.Value) : previous?.Concurrent;
-                updates[day] = new(day, Math.Max(previous?.Peak ?? 0, (read + write) / (1L << 20)), con,
-                    Math.Max(previous?.DailyUsedGiB ?? 0, bytes / (1L << 30)));
+                foreach (var (time, read) in reads)
+                {
+                    if (!writes.TryGetValue(time, out var write) || !sizes.TryGetValue(time, out var bytes)) continue;
+                    if (!pcts.TryGetValue(time, out var pct)) continue;
+                    if (time > latest) { latest = time; used = Math.Max(bytes / (1L << 30), quotaGiB * pct / 100); }
+                    var day = DateOnly.FromDateTime(time.UtcDateTime);
+                    var previous = updates.GetValueOrDefault(day) ?? cache.GetValueOrDefault(day);
+                    var con = day == today && concurrent.HasValue ? Math.Max(previous?.Concurrent ?? 0, concurrent.Value) : previous?.Concurrent;
+                    updates[day] = new(day, Math.Max(previous?.Peak ?? 0, (read + write) / (1L << 20)), con,
+                        Math.Max(previous?.DailyUsedGiB ?? 0, bytes / (1L << 30)));
+                }
             }
             end = from;
         }
         if (now - latest > TimeSpan.FromMinutes(30) || latest > now.AddMinutes(2)) throw new InvalidDataException("Stale metrics");
         foreach (var (day, sample) in updates) cache[day] = sample;
+        if (needBackfill) backfilled[id] = today;
         return (used, cache.Values.Where(s => s.Day > today.AddDays(-days)).OrderBy(s => s.Day).ToArray());
     }
 

@@ -1,17 +1,19 @@
 # ANF FSLogix Balancer
 
-[![Download signed pilot EXE for Windows x64](images/download-pilot.svg)](https://github.com/tvanroo/public-anf-toolbox/releases/download/anf-fslogix-balancer-v1.3.0-pilot/AnfBalancer.exe)
+[![Download signed pilot EXE for Windows x64](images/download-pilot.svg)](https://github.com/tvanroo/public-anf-toolbox/releases/download/anf-fslogix-balancer-v1.3.1-pilot/AnfBalancer.exe)
 
 **Windows x64 · Pilot prerelease · For isolated testing only**
 
-[Release notes](https://github.com/tvanroo/public-anf-toolbox/releases/tag/anf-fslogix-balancer-v1.3.0-pilot) · [SHA-256 checksum](https://github.com/tvanroo/public-anf-toolbox/releases/download/anf-fslogix-balancer-v1.3.0-pilot/AnfBalancer.exe.sha256) · [Tagged source](https://github.com/tvanroo/public-anf-toolbox/tree/anf-fslogix-balancer-v1.3.0-pilot/ANF%20FSLogix%20Balancer)
+[Release notes](https://github.com/tvanroo/public-anf-toolbox/releases/tag/anf-fslogix-balancer-v1.3.1-pilot) · [SHA-256 checksum](https://github.com/tvanroo/public-anf-toolbox/releases/download/anf-fslogix-balancer-v1.3.1-pilot/AnfBalancer.exe.sha256) · [Tagged source](https://github.com/tvanroo/public-anf-toolbox/tree/anf-fslogix-balancer-v1.3.1-pilot/ANF%20FSLogix%20Balancer)
 
 Manage the order in which FSLogix searches SMB shares, move offline profiles away from a retiring share, and plan Azure NetApp Files capacity and throughput changes. One domain-joined Azure VM runs the controller. Administrators use the local Windows console. Session hosts receive the approved order through a signed helper.
 
 [Illustrated product guide](https://www.vanroojen.com/products/anf-fslogix-balancer.html) · [Installation](#install-and-check-discovery) · [Host delivery](#verify-host-delivery) · [Migration](#empty-a-share) · [Troubleshooting](#troubleshooting) · [Report an issue](#request-support)
 
 > [!IMPORTANT]
-> Use disposable profiles and isolated storage for evaluation. This is an independent pilot. Microsoft and NetApp do not endorse or support it. The controller includes real write operations. Keep discovery locked for your first assessment. Live profile switching, recovery and scaling still require end-to-end validation.
+> Use disposable profiles and isolated storage for evaluation. This is an independent pilot. Microsoft and NetApp do not endorse or support it. The controller includes real write operations. Keep discovery locked for your first assessment. `v1.3.1-pilot` has passed live Azure lab validation through discovery, HTTPS/Kerberos host delivery (`1110`, `4214`, `1100`, `1101`), Azure Monitor Event `1002` ingestion, ANF batch snapshot creation (`1305`), atomic protected profile switches (`1306`, `1301`), and service restart durability.
+>
+> **Sign-in protection guardrail:** Do **not** block direct RDP by setting `fDenyTSConnections = 1`, which breaks AVD's `SxSStackListenerCheck` and marks the session host `Unavailable` (Event `4210`). Combine `AllowNewSession = false` with an **NSG rule or Windows Firewall (`netsh advfirewall firewall`) inbound TCP `3389` block** instead. Also ensure your AD domain controller starts before the controller VM (or allow TCP `8443` scoped to session-host IPs across profiles) if NLA falls back to `Public` on reboot.
 
 ![Example migration plan with a source and proposed destination](images/overview.png)
 
